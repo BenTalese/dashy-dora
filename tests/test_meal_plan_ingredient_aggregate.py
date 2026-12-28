@@ -117,7 +117,8 @@ def test__unlinked_ingredient__is_reported_with_its_recipe():
     assert [i.stock_item_name for i in result.items] == ["flour"]
     assert len(result.unlinked) == 1
     assert result.unlinked[0].recipe_name == "pancakes"
-    assert result.unlinked[0].ingredient_name == "1 cup of something"
+    # The planner prints the amount beside the name, so the name leaves it out.
+    assert result.unlinked[0].ingredient_name == "something"
 
 
 def test__unlinked_ingredient_with_no_raw_text__gets_a_placeholder_name():

@@ -767,7 +767,7 @@
         const stockItemId = ingredient.stock_item_id;
         const swap = stockItemId !== null ? sessionSwaps.value.get(stockItemId) : undefined;
         if (swap) return swap.substituteName;
-        return ingredient.label ?? ingredient.stock_item_name ?? ingredient.raw_text ?? 'an unnamed ingredient';
+        return ingredient.label ?? ingredient.stock_item_name ?? ingredient.raw_text_name ?? 'an unnamed ingredient';
     }
 
     /** "Ingredients" — the current step's ingredients, quantities scaled

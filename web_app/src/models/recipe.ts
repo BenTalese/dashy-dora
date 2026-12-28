@@ -37,6 +37,10 @@ export type RecipeIngredient = {
      *  it when non-empty for the ingredient label ("1 pound ground
      *  turkey" is more informative than "ground turkey"). */
     raw_text: string | null;
+    /** `raw_text` without the amount it opens with, server-derived. Use it
+     *  wherever `quantity` is printed beside the name; use `raw_text` where
+     *  the name stands alone. */
+    raw_text_name: string | null;
     /** The linked stock item's expiry date, echoed so a surface can say
      *  *when* without fetching the stock item. Null when unlinked or unset. */
     expiry_date: string | null;

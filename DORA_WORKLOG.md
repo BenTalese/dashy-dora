@@ -41,6 +41,27 @@ next.
 
 ---
 
+## 2026-12-29 (later): **Free text ingredients show their amount once (FU-1009, unreleased)**
+
+**Owner:** stop unlinked ingredients showing "1.6kg 1.6kg whole chicken"; nothing else.
+
+- `name_beside_amount` (beside the importer's amount grammar) takes the leading amount off a row's text when the row has
+  an amount to print. `RecipeIngredientDto.raw_text_name` carries it; the recipe page, cook mode (panel and voice), the
+  print view and the planner's free text rows use it. Cook mode was also wrong when scaled: "0.8kg 1.6kg whole chicken".
+- Read-time only: `raw_text` is stored and grouped by the bulk linker as before, so existing recipes are fixed without
+  a migration. Lists that print the name alone (add to list, the auto-generate warning) keep the full text.
+- A leading number that belongs to the name stays ("00 flour", "7up").
+
+**Verified:** pytest 1294 unit and 79 recipe/import/linker API tests, Vitest 955, vue-tsc, eslint. Driven live on the
+scratch instance: a pasted recipe on the recipe page, cook mode at half servings and the print view, then an amount
+changed from 1.6 to 2 and saved. The planner is covered by its unit test, not walked. The full API suite wasn't rerun.
+
+**Standards:** R-003 (one server-side reading, no second grammar in the client). No new rule.
+
+**Next up:** FU-1007, FU-1008; release 1.0.4 when asked.
+
+---
+
 ## 2026-12-29: **Recipe import from photos and social posts; stock levels from the recipe page (unreleased)**
 
 **Owner:** scan and import recipes from the camera, import from Facebook and other social media like RedNote, change

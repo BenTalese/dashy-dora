@@ -35,6 +35,7 @@ Style:
 * All regexes at module scope so the test suite doesn't recompile
   them per call.
 """
+import math
 import re
 import uuid
 from typing import List
@@ -143,6 +144,28 @@ def ingredient_name(raw: str) -> str:
     against the pantry lets "a pinch of" match on its own filler words."""
     name = _parse_qty_unit(raw)[3]
     return _MEASURE_OF_RE.sub("", name) or name
+
+
+_NUMBER_THEN_SPACE_RE = re.compile(r"[\d./½¼¾⅓⅔⅛⅜⅝⅞\s–-]*\s")
+
+
+def name_beside_amount(
+    raw: str | None, quantity: float | None, unit: str | None,
+) -> str | None:
+    """A free text row's name for a surface that prints its amount next to it:
+    "1.6kg whole chicken" reads "whole chicken" beside "1.6kg" (FU-1009). With
+    no amount to print, the text is all there is and stays whole."""
+    if not raw or quantity is None:
+        return raw
+    in_text, _, unit_in_text, name = _parse_qty_unit(raw)
+    if in_text is None:
+        return raw
+    # A leading number with no unit can belong to the name ("7up", "00 flour"),
+    # so it only goes when it reads as the row's own amount.
+    if unit_in_text is None and not math.isclose(in_text, quantity, abs_tol=0.01):
+        if unit or not _NUMBER_THEN_SPACE_RE.match(raw):
+            return raw
+    return re.sub(r"^of\s+", "", name, flags=re.I)
 
 
 # ── Meta block: times + servings ──────────────────────────────────────

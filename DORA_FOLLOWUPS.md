@@ -52,13 +52,6 @@ long session summary. Distinct from the other logs:
 
 # Open
 
-## [OPEN] FU-1009 - Free text ingredients show their amount twice
-- **Raised:** 2026-12-29 (recipe photo and caption import)
-- **Type:** finding
-- **What:** an imported ingredient that isn't linked to a pantry item keeps its whole line as `raw_text`, and the recipe page prints the parsed amount beside it: "1.6kg" then "1.6kg whole chicken". Not new, but captions and photos bring in more unlinked rows. `ingredient_name()` in `_parse_recipe_from_text.py` gives the line without its amount; the display or the import payload could use it. The bulk linker groups on `raw_text`, so changing what is stored changes its groups.
-- **Why deferred:** touches stored data and the bulk linker; outside what was asked.
-- **Recommended resolution:** opportunistic
-
 ## [OPEN] FU-1008 - "Share to Dora" from a phone app doesn't reach this install
 - **Raised:** 2026-12-29 (social import)
 - **Type:** follow-up

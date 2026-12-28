@@ -62,7 +62,7 @@
                                      bowl. The chip also used a hardcoded `grey-6` /
                                      `grey-8` pair (R-002), so it leaves nothing behind. -->
                                 <template v-if="row.ingredient.stock_item_id === null">
-                                    <span class="ingredient-name">{{ row.ingredient.raw_text ?? 'Unlinked ingredient' }}</span>
+                                    <span class="ingredient-name">{{ row.ingredient.raw_text_name ?? 'Unlinked ingredient' }}</span>
                                 </template>
                                 <template v-else-if="sessionSwaps.has(row.ingredient.stock_item_id)">
                                     <!-- A filled chip, so the surface-grade secondary

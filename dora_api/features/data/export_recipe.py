@@ -33,7 +33,7 @@ def _ingredient_name(ingredient: RecipeIngredientDto) -> str:
     """The recipe's own label, else the linked stock item, else the pasted
     text. An unlinked (imported, never matched) row has no stock item, so the
     sheet used to print "None"."""
-    return ingredient.label or ingredient.stock_item_name or ingredient.raw_text or ""
+    return ingredient.label or ingredient.stock_item_name or ingredient.raw_text_name or ""
 
 
 # ── Print-view shaping ─────────────────────────────────────────────────

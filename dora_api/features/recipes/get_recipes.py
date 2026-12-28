@@ -33,6 +33,7 @@ from dora_api.features.nutrition.recipe_rollup import (
     rollup_recipe_nutrition, rollup_recipes_nutrition,
 )
 from dora_api.features.nutrition.sources import nutrition_mode
+from dora_api.features.recipes._parse_recipe_from_text import name_beside_amount
 from dora_api.features.recipes.image_flags import recipe_ids_with_image
 from dora_api.features.recipes.recipe_cost import (estimate_cost_for_ingredients,
                                                    estimate_costs_for)
@@ -143,6 +144,9 @@ class RecipeIngredientDto:
     selected_product_id: UUID | None = None
     # High end of a quantity range; null for a single amount.
     quantity_max: float | None = None
+    # `raw_text` without the amount it opens with, for a surface that prints
+    # `quantity` beside it (`name_beside_amount`).
+    raw_text_name: str | None = None
 
     @classmethod
     def from_entity(cls, ingredient: RecipeIngredient, levels_by_item=None) -> 'RecipeIngredientDto':
@@ -176,6 +180,9 @@ class RecipeIngredientDto:
             preferred_buy_id = ingredient.preferred_buy_id,
             selected_product_id = ingredient.selected_product_id,
             quantity_max = ingredient.quantity_max,
+            raw_text_name = name_beside_amount(
+                ingredient.raw_text, ingredient.quantity, ingredient.unit,
+            ),
         )
 
 

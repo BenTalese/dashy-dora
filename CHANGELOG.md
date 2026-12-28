@@ -27,6 +27,8 @@ bump means a schema or configuration change you need to act on when upgrading.
 ### Fixed
 
 - **Imported amounts.** "2 large eggs" came in as 2 litres of "arge eggs", and "½ cup" lost its amount.
+- **Free text ingredients show their amount once.** "1.6kg 1.6kg whole chicken" now reads "1.6kg whole chicken" on the
+  recipe, in cook mode, on the print view and in the meal planner. Recipes you already have are fixed too.
 - **An import with nothing to structure keeps its text** in Instructions, as the message always said it did.
 
 ## [1.0.3] - 2026-11-16

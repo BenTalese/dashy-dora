@@ -12,6 +12,7 @@ from dora_api.domain.entities.stock_item import StockItem
 from dora_api.domain.stock_status import is_low_stock, is_missing
 from dora_api.domain.units import convert, normalise_unit
 from dora_api.features.app_settings.access import money_features_enabled
+from dora_api.features.recipes._parse_recipe_from_text import name_beside_amount
 from dora_api.features.recipes.recipe_cost import estimate_cost_for_ingredients
 from dora_api.features.routers import MEAL_PLAN_ROUTER
 from dora_api.infrastructure.api_response import not_found, ok
@@ -137,8 +138,9 @@ def aggregate_meal_plan_ingredients(
             if ingredient.stock_item is None:
                 unlinked.append(UnlinkedIngredientDto(
                     recipe_name = recipe.name,
-                    ingredient_name = (ingredient.raw_text or "").strip()
-                        or "(unnamed ingredient)",
+                    ingredient_name = (name_beside_amount(
+                        ingredient.raw_text, ingredient.quantity, ingredient.unit,
+                    ) or "").strip() or "(unnamed ingredient)",
                     recipe_id = recipe_id,
                     quantity = (
                         ingredient.quantity * scale

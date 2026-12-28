@@ -295,7 +295,12 @@ function createRecipeDetail() {
                 label: row.label, stock_item_name: stockItemName(row), raw_text: row.raw_text,
             });
         }
-        return ingredientDisplayName({ raw_text: row.raw_text });
+        // The row prints its amount beside this, so the text drops the one it
+        // opens with. The server's reading only holds while the text is the
+        // saved one and the row still has an amount.
+        const saved = recipe.value?.ingredients.find((i) => i.recipe_ingredient_id === row.client_id);
+        const reads = saved && saved.raw_text === row.raw_text && row.quantity != null;
+        return ingredientDisplayName({ raw_text: reads ? saved.raw_text_name : row.raw_text });
     }
 
     // ── Pantry facts (server-owned, R-003) ──────────────────────────────
