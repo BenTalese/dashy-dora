@@ -48,6 +48,7 @@ SUGGESTIONS_ROUTER = Blueprint("SUGGESTIONS_ROUTER", __name__, url_prefix="/api/
 TTS_ROUTER = Blueprint("TTS_ROUTER", __name__, url_prefix="/api/tts")
 # Server-side speech-to-text for browsers without the Web Speech API (FU-788).
 STT_ROUTER = Blueprint("STT_ROUTER", __name__, url_prefix="/api/stt")
+OCR_ROUTER = Blueprint("OCR_ROUTER", __name__, url_prefix="/api/ocr")
 
 # Nutrition complex-mode: source status, dataset import, and the unified
 # food lookup that the stock-item picker searches.

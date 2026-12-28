@@ -52,6 +52,27 @@ long session summary. Distinct from the other logs:
 
 # Open
 
+## [OPEN] FU-1009 - Free text ingredients show their amount twice
+- **Raised:** 2026-12-29 (recipe photo and caption import)
+- **Type:** finding
+- **What:** an imported ingredient that isn't linked to a pantry item keeps its whole line as `raw_text`, and the recipe page prints the parsed amount beside it: "1.6kg" then "1.6kg whole chicken". Not new, but captions and photos bring in more unlinked rows. `ingredient_name()` in `_parse_recipe_from_text.py` gives the line without its amount; the display or the import payload could use it. The bulk linker groups on `raw_text`, so changing what is stored changes its groups.
+- **Why deferred:** touches stored data and the bulk linker; outside what was asked.
+- **Recommended resolution:** opportunistic
+
+## [OPEN] FU-1008 - "Share to Dora" from a phone app doesn't reach this install
+- **Raised:** 2026-12-29 (social import)
+- **Type:** follow-up
+- **What:** the share sheet entry is the PWA's `share_target`, which needs HTTPS, and the Android app's manifest has no `SEND` intent filter. On a plain HTTP install (Altair) neither exists, so a post has to be copied or screenshotted by hand. An intent filter for text and images in the Android app, handed to the import dialog, would cover it.
+- **Why deferred:** native Android work that needs an APK build and a real phone to check.
+- **Recommended resolution:** when the owner wants it
+
+## [OPEN] FU-1007 - Desktop installers can't read recipe photos
+- **Raised:** 2026-12-29 (recipe photo import)
+- **Type:** deferred job
+- **What:** RapidOCR is installed by the Dockerfile only (R-018). The desktop build hides the photo buttons. Bundling it adds OpenCV, onnxruntime and 30 MB of models to each installer, and `dora.spec` would need its data files.
+- **Why deferred:** size against value is the owner's call.
+- **Recommended resolution:** before the next desktop release
+
 ## [OPEN] FU-1003 — Desktop installers: no macOS build, nothing code-signed
 - **Raised:** 2026-11-13 (desktop installers)
 - **Type:** deferred job

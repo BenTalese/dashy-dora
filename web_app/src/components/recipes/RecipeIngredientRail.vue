@@ -13,6 +13,19 @@
                 <h2 class="rn__sectitle" id="rnIng">Ingredients</h2>
                 <HelpHint topic="Ingredients and the pantry" />
                 <span class="rn__seccount">{{ form.ingredients.length }}</span>
+                <!-- Pantry work, so it steps aside while the list itself is
+                     being edited, like the missing chips do. -->
+                <BaseButton
+                    v-if="!ingredientsEditing && form.ingredients.length > 0"
+                    class="rn__secedit"
+                    variant="icon"
+                    dense
+                    :icon="ICONS.stockLevel"
+                    aria-label="Update stock levels"
+                    @click="stockLevelsOpen = true"
+                >
+                    <BaseTooltip>Update stock levels</BaseTooltip>
+                </BaseButton>
                 <BaseButton
                     class="rn__secedit"
                     :variant="ingredientsEditing ? 'secondary' : 'icon'"
@@ -303,6 +316,7 @@
             @save="onRowEditorSave"
             @cancel="onRowEditorCancel"
         />
+        <RecipeStockLevelsDialog v-model="stockLevelsOpen" />
     </div>
 </template>
 
@@ -324,6 +338,7 @@
     import BaseTooltip from 'src/components/BaseTooltip.vue';
     import RecipeIngredientRowEditor from 'src/components/recipes/RecipeIngredientRowEditor.vue';
     import RecipeMissingIngredientChip from 'src/components/recipes/RecipeMissingIngredientChip.vue';
+    import RecipeStockLevelsDialog from 'src/components/recipes/RecipeStockLevelsDialog.vue';
 
     import { ICONS } from 'src/style/icons';
     import { formatQuantityRange } from 'src/helpers/formatQuantity';
@@ -337,6 +352,8 @@
         ingredientLabel, stockItemName, isIngredientMissing, expiringChipFor, substitutesForRow,
         ingredientEditRequest,
     } = useRecipeDetail();
+
+    const stockLevelsOpen = ref(false);
 
     /** Entering ingredient edit mode drops any read-mode highlight: the rows
      *  are about to mean "tap to edit", and a leftover "these are the ones

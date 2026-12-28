@@ -35,6 +35,28 @@
         <q-card-section v-if="degradedHint" class="q-pb-none">
             <div class="text-caption dora-text-muted">{{ degradedHint }}</div>
         </q-card-section>
+        <!-- A cookbook page, a printed card, or
+             screenshots of a post. The words land in the field below to be
+             checked before anything is imported: a misread amount has to be
+             seen by someone. Absent when the server has no reader. -->
+        <q-card-section v-if="photosReadable" class="q-pb-none">
+            <ImageSourcePicker
+                take-photo-label="Scan with camera"
+                pick-label="Add photos"
+                multiple
+                :loading="readingPhotos > 0"
+                :disabled="importing"
+                :image-options="PHOTO_OPTIONS"
+                @pick="onPhoto"
+            />
+            <div
+                class="text-caption q-mt-xs"
+                :class="photoError ? 'text-negative' : 'dora-text-muted'"
+                role="status"
+            >
+                {{ photoStatus }}
+            </div>
+        </q-card-section>
         <q-card-section>
             <q-input
                 v-model="content"
@@ -43,12 +65,15 @@
                 autogrow
                 rows="14"
                 label="Recipe text"
-                placeholder="Copy the entire recipe webpage text and paste here"
+                placeholder="Paste a recipe page's text, or a post's caption"
                 :error="!!error"
                 :error-message="error ?? ''"
                 :disable="importing"
                 input-style="max-height: 40vh; min-height: 180px;"
             />
+        </q-card-section>
+        <q-card-section v-if="linkOnlyHint" class="q-pt-none">
+            <div class="text-body2" role="status">{{ linkOnlyHint }}</div>
         </q-card-section>
         <q-card-section class="q-pt-none">
             <!-- Owner 2026-08-19: header above the input, and the "(optional)"
@@ -75,7 +100,7 @@
                 variant="primary"
                 label="Import"
                 :loading="importing"
-                :disable="content.trim().length === 0"
+                :disable="readingPhotos > 0 || withoutLinks(content).length === 0"
                 @click="onConfirm"
             />
         </template>
@@ -102,6 +127,10 @@
     import { computed, ref, watch } from 'vue';
     import BaseButton from 'src/components/BaseButton.vue';
     import BaseDialog from 'src/components/BaseDialog.vue';
+    import ImageSourcePicker from 'src/components/ImageSourcePicker.vue';
+    import { readSharedPost, withoutLinks } from 'src/helpers/sharedPost';
+    import OcrApiService from 'src/services/api/ocrApiService';
+    import { dataUrlToBlob, type ProcessedImage } from 'src/services/files/imageService';
     import RecipeApiService, { type ImportedRecipe } from 'src/services/api/recipeApiService';
 
     const props = withDefaults(
@@ -145,6 +174,65 @@
     const error = ref<string | null>(null);
     const importing = ref(false);
 
+    // ── Photos ──────────────────────────────────────────────────────────
+    const ocrApi = new OcrApiService();
+    /** Big enough for small print, whatever size the install stores photos at.
+     *  The photo is read and dropped, never saved. */
+    const PHOTO_OPTIONS = { maxLongEdge: 2400, quality: 0.9, maxInputBytes: 30 * 1024 * 1024 };
+    const photosReadable = ref(false);
+    const readingPhotos = ref(0);
+    const photosRead = ref(0);
+    const photoError = ref<string | null>(null);
+    /** Pages are read in the order they were picked, so a method that runs over
+     *  two photos comes out in order. */
+    let photoQueue: Promise<void> = Promise.resolve();
+    /** Bumped on open, so a photo still being read when the dialog was closed
+     *  can't drop its text into the next import. */
+    let session = 0;
+
+    const photoStatus = computed(() => {
+        if (photoError.value) return photoError.value;
+        if (readingPhotos.value > 0) return 'Reading the photo…';
+        if (photosRead.value > 0) return 'Check the text below, especially the amounts.';
+        return '';
+    });
+
+    function onPhoto(image: ProcessedImage) {
+        const mine = session;
+        photoError.value = null;
+        readingPhotos.value += 1;
+        photoQueue = photoQueue.then(async () => {
+            try {
+                const text = await ocrApi.readAsync(dataUrlToBlob(image.dataUrl));
+                if (mine !== session) return;
+                if (!text.trim()) {
+                    photoError.value = "Couldn't find any text in that photo.";
+                    return;
+                }
+                content.value = [content.value.trim(), text].filter(Boolean).join('\n\n');
+                photosRead.value += 1;
+            } catch (err) {
+                if (mine !== session) return;
+                photoError.value = "Couldn't read that photo. Try again.";
+                console.warn('Reading a recipe photo failed', err);
+            } finally {
+                if (mine === session) readingPhotos.value -= 1;
+            }
+        });
+    }
+
+    // ── Social posts ────────────────────────────────────────────────────
+    const sharedPost = computed(() => readSharedPost(content.value));
+    watch(sharedPost, (post) => {
+        if (post && !sourceUrl.value.trim()) sourceUrl.value = post.url;
+    });
+    const linkOnlyHint = computed(() => {
+        const post = sharedPost.value;
+        if (!post?.linkOnly) return null;
+        const words = `That's only a link to the ${post.platform} post. Paste the post's text here`;
+        return photosReadable.value ? `${words}, or add screenshots of it.` : `${words}.`;
+    });
+
     // Reset draft state every time the dialog reopens so a cancelled
     // attempt doesn't leak into the next one. Share-target prefill
     // (Chunk 6) seeds the fields on open when the props are non-empty;
@@ -157,6 +245,13 @@
             sourceUrl.value = props.prefillSourceUrl ?? '';
             error.value = null;
             importing.value = false;
+            session += 1;
+            readingPhotos.value = 0;
+            photosRead.value = 0;
+            photoError.value = null;
+            void ocrApi.getStatusAsync()
+                .then((status) => { photosReadable.value = status === 'ready'; })
+                .catch(() => { photosReadable.value = false; });
         },
     );
 

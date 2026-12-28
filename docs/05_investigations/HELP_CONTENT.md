@@ -71,13 +71,13 @@
 
 ##### Import a recipe by pasting it
 - **Group:** Cookbook
-- **What it does:** Paste a recipe page's text (Ctrl+A, Ctrl+C on the site, Ctrl+V here) and Dora picks out the name, times, servings, ingredients and steps. Ingredients are matched to your pantry by name; unmatched ones are kept as text.
-- **When it fires / how to trigger it:** Cookbook → Import. On Android, sharing a page to Dora opens the same dialog pre-filled.
+- **What it does:** Paste a recipe page's text (Ctrl+A, Ctrl+C on the site, Ctrl+V here) or a social post's caption, or add photos of a page or screenshots of a post (read on the server, English and Chinese, nothing stored), and Dora picks out the name, times, servings, ingredients and steps. Ingredients are matched to your pantry by name; unmatched ones are kept as text.
+- **When it fires / how to trigger it:** Cookbook → Import. On an HTTPS install, sharing a page to the installed web app opens the same dialog pre-filled.
 - **What controls it:** Always on. The URL you type is kept as the recipe's Source and is never fetched by the server.
 - **What it costs / might get wrong:** Sites vary; when fewer than three ingredients are found you get the page text in Instructions to tidy by hand. Matching is fuzzy (score ≥ 70) and can pick the wrong pantry item — check the rows.
 - **Related:** Fix unlinked ingredients in bulk
 - **Chip:** `RecipesOverview.vue:35` (Import button tooltip could link) — optional.
-- **Source:** `import_recipe_from_content.py`, `_parse_recipe_from_text.py`, MAGIC F8.
+- **Source:** `import_recipe_from_content.py`, `_parse_recipe_from_text.py`, `_normalise_shared_text.py`, `features/ocr/`, MAGIC F8.
 
 ##### Fix unlinked ingredients in bulk
 - **Group:** Cookbook

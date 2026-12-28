@@ -40,6 +40,13 @@ RUN pip install --no-cache-dir piper-tts==1.2.0
 # requirements.txt, and the model downloads on demand from Settings → Voice.
 RUN pip install --no-cache-dir faster-whisper==1.2.1
 
+# RapidOCR reads recipe photos and screenshots (features/ocr). Same optional
+# shape: not in requirements.txt, and without it the import dialog has no photo
+# buttons. Its English + Chinese models are inside the wheel, so nothing is
+# downloaded at run time. onnxruntime is already here for Whisper; it is named
+# because RapidOCR leaves the choice of runtime to the installer.
+RUN pip install --no-cache-dir rapidocr==3.10.1 onnxruntime
+
 # ── Frontend deps. Critical: install inside /app/web_app so `quasar build`
 #    can find node_modules there. We copy the WHOLE frontend project (not just
 #    package*.json) before `npm install` because @quasar/app-vite runs

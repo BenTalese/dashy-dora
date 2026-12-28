@@ -28,12 +28,12 @@ Serves 4
 Ingredients
 2 cups whatzitberries
 1 large blorptato, diced
-a pinch of zorbsalt
+a pinch of zorbdust
 
 Method
 1. Simmer the whatzitberries until soft.
 2. Add the blorptato and cook through.
-3. Season with zorbsalt and serve.
+3. Season with zorbdust and serve.
 """
 
 

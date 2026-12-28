@@ -39,6 +39,10 @@ import re
 import uuid
 from typing import List
 
+from dora_api.features.recipes._normalise_shared_text import (
+    is_compact,
+    normalise_shared_text,
+)
 from dora_api.features.recipes.imported_recipe_dtos import (
     ImportedIngredientDto,
     ImportedRecipeDto,
@@ -66,17 +70,31 @@ _QTY_PATTERN = re.compile(
     # The high end of a range: "2-3", "2 – 3", "2 to 3".
     (?:(?:\s*[-–]\s*|\s+to\s+)(?P<qty_max>{_NUMBER}))?
     \s*
-    (?P<unit>
+    # The lookahead keeps a unit from eating the front of a word: "2 large
+    # eggs" is not two litres of "arge eggs".
+    (?:(?P<unit>
         cups?|tbsps?|tsps?|tablespoons?|teaspoons?|
-        g|kg|ml|l|oz|lb|lbs|cloves?|cans?|pinch|slices?|
+        g|grams?|kg|ml|l|litres?|liters?|oz|ounces?|lbs?|pounds?|
+        cloves?|cans?|pinch|slices?|
         sprigs?|bunch(?:es)?|knob|stick|pieces?
-    )?
+    )(?![a-z]))?
     \s*
     (?P<rest>.*)
     $
     """,
     re.VERBOSE | re.IGNORECASE,
 )
+
+
+_FRACTIONS = {"½": "1/2", "¼": "1/4", "¾": "3/4", "⅓": "1/3", "⅔": "2/3",
+              "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8"}
+
+
+def _spell_fractions(text: str) -> str:
+    """"1½" → "1 1/2", the form the quantity grammar reads."""
+    for glyph, spelled in _FRACTIONS.items():
+        text = re.sub(rf"(?<=\d)\s*{glyph}", f" {spelled}", text).replace(glyph, spelled)
+    return text.replace("\u2044", "/")
 
 
 def _parse_number(text: str) -> float | None:
@@ -99,7 +117,7 @@ def _parse_number(text: str) -> float | None:
 def _parse_qty_unit(raw: str) -> tuple[float | None, float | None, str | None, str]:
     """Return (quantity, quantity_max, unit, remainder). Remainder is the
     readable name; ``quantity_max`` is the high end of a range, else None."""
-    text = raw.strip()
+    text = _spell_fractions(raw.strip())
     match = _QTY_PATTERN.match(text)
     if not match:
         return None, None, None, text
@@ -111,6 +129,20 @@ def _parse_qty_unit(raw: str) -> tuple[float | None, float | None, str | None, s
     if quantity is None or quantity_max is None or quantity_max <= quantity:
         quantity_max = None
     return quantity, quantity_max, unit, rest or text
+
+
+_MEASURE_OF_RE = re.compile(
+    r"^(?:an?\s+)?(?:(?:small|large|big|good|generous)\s+)?"
+    r"(?:(?:pinch|bunch|handful|knob|splash|dash|drizzle|sprig|piece|slice|clove)(?:es|s)?\s+)?of\s+",
+    re.I,
+)
+
+
+def ingredient_name(raw: str) -> str:
+    """What the row is *of*: "a pinch of salt" → "salt". Matching the whole row
+    against the pantry lets "a pinch of" match on its own filler words."""
+    name = _parse_qty_unit(raw)[3]
+    return _MEASURE_OF_RE.sub("", name) or name
 
 
 # ── Meta block: times + servings ──────────────────────────────────────
@@ -507,8 +539,14 @@ def _find_ingredient_block(lines: list[str]) -> tuple[int, int]:
     return (chosen + 1, end)
 
 
-def _extract_ingredients(block: list[str]) -> List[ImportedIngredientDto]:
+def _extract_ingredients(
+    block: list[str], *, compact: bool = False,
+) -> List[ImportedIngredientDto]:
     """Turn raw ingredient-block lines into DTOs.
+
+    ``compact`` text (a caption, a photographed page) has no page furniture
+    between its headings, so a short row like "Olive oil" is an ingredient
+    there, where on a web page it is more likely a menu entry.
 
     Skips noise (scaling widgets, "Original recipe...", unit-toggles,
     Cook-Mode / Print / Save widgets). Sub-section headers (lines
@@ -530,6 +568,8 @@ def _extract_ingredients(block: list[str]) -> List[ImportedIngredientDto]:
             continue
         if _INGREDIENT_NOISE_RE.match(line):
             continue
+        if compact and _META_LABEL_RE.match(line):
+            continue
         if _SUBSECTION_HEADER_RE.match(line):
             continue
         # Class B sub-section headers (bare, no colon). "Sauce",
@@ -538,13 +578,13 @@ def _extract_ingredients(block: list[str]) -> List[ImportedIngredientDto]:
         # (e.g. Simply Recipes' "Cook the pasta:" style, which uses a
         # colon and would already be caught above, but the bare form
         # exists in the wild too).
-        if _CLASS_B_SUBSECTION_RE.match(line):
+        if _CLASS_B_SUBSECTION_RE.match(line) and not (compact and _is_bare_words(line)):
             continue
         # Strip bullet prefix + retry emptiness.
         stripped = _BULLET_PREFIX_RE.sub("", line).strip()
         if not stripped:
             continue
-        if not _looks_like_ingredient(stripped):
+        if not _looks_like_ingredient(stripped) and not (compact and len(stripped) <= 120):
             continue
         qty, qty_max, unit, rest = _parse_qty_unit(stripped)
         rest_norm = rest.lower().strip()
@@ -563,6 +603,11 @@ def _extract_ingredients(block: list[str]) -> List[ImportedIngredientDto]:
             quantity_max=qty_max,
         ))
     return out
+
+
+def _is_bare_words(line: str) -> bool:
+    """"Olive Oil", as opposed to a real sub-heading ("For the sauce")."""
+    return not re.match(r"^\s*(?:for\s+the|to\s+(?:serve|finish|garnish|assemble))\b", line, re.I)
 
 
 # ── Steps block detection ──────────────────────────────────────────
@@ -1134,6 +1179,73 @@ def _extract_name(
     return "Imported recipe"
 
 
+# ── Compact text: captions and photographed pages ─────────────────────
+
+_COMPACT_NUMBERED_STEP_RE = re.compile(r"^\s*\d+[.)]\s*[^\W\d]")
+
+
+def _is_compact_step(line: str) -> bool:
+    return bool(_COMPACT_NUMBERED_STEP_RE.match(line)) or _looks_like_class_b_step(line)
+
+
+def _find_compact_blocks(lines: list[str], ing_start: int, ing_end: int) -> tuple[int, int, int, int]:
+    """(ing_start, ing_end, step_start, step_end) when a heading is missing.
+
+    A caption often has only "Ingredients", or no headings at all: the rows
+    that lead with an amount are the ingredients, and what follows them is the
+    method.
+    """
+    if ing_start < 0:
+        amounts = [
+            i for i, line in enumerate(lines)
+            if line.strip() and not _is_compact_step(line)
+            and (bare := _BULLET_PREFIX_RE.sub("", line).strip())
+            and (bare[0].isdigit() or bare[0] in _FRACTION_GLYPHS) and len(bare) <= 80
+        ]
+        if len(amounts) < 3:
+            return (-1, -1, -1, -1)
+        ing_start, ing_end = amounts[0], len(lines)
+        for i in range(amounts[-1] + 1, len(lines)):
+            # Unmeasured rows ("Salt") can trail the last amount; the method
+            # starts at a step, or after the gap that ends the list.
+            if _is_compact_step(lines[i]) or not lines[i].strip():
+                ing_end = i
+                break
+    for i in range(ing_start, ing_end):
+        if _is_compact_step(lines[i]):
+            ing_end = i
+            break
+    step_end = len(lines)
+    for i in range(ing_end, len(lines)):
+        if _STOP_MARKER_RE.match(lines[i]):
+            step_end = i
+            break
+    return (ing_start, ing_end, ing_end, step_end)
+
+
+def _compact_name(lines: list[str]) -> str:
+    """The first line that isn't a heading, a serving count or a rating. A
+    caption opens with what the dish is, and so does a cookbook page."""
+    for line in lines:
+        s = line.strip()
+        if not s or _NAME_NOISE_LINE_RE.match(s):
+            continue
+        if _INGREDIENTS_ANCHOR_RE.match(s) or _STEPS_ANCHOR_RE.match(s):
+            break
+        if _META_LABEL_RE.match(s):
+            continue
+        s = re.sub(r"^recipe\s*[:\-–]\s*", "", s, flags=re.I)
+        # An opening sentence: keep it up to where it first pauses.
+        if len(s) > 60:
+            s = re.split(r"(?<=[^\d])[.!?。！？](?:\s|$)|[。！？]|\s[-–|]\s", s, maxsplit=1)[0]
+        if len(s) > 80:
+            s = s[:80].rsplit(" ", 1)[0]
+        s = s.strip(" .,!:;|-–。，！：")
+        if len(s) >= 2:
+            return s
+    return "Imported recipe"
+
+
 # ── Public API ────────────────────────────────────────────────────────
 
 
@@ -1155,6 +1267,9 @@ def parse_recipe_from_text(text: str) -> ImportedRecipeDto:
     header exists), the parser falls back to
     ``_find_class_b_blocks``'s grammar-based extraction.
     """
+    compact = is_compact(text)
+    if compact:
+        text = normalise_shared_text(text)
     lines = text.splitlines()
 
     # Meta block first — used both for values AND to anchor name
@@ -1174,17 +1289,22 @@ def parse_recipe_from_text(text: str) -> ImportedRecipeDto:
     ing_start, ing_end = _find_ingredient_block(lines)
     if ing_start >= 0:
         # Class A path.
-        ingredients = _extract_ingredients(lines[ing_start:ing_end])
         step_start, step_end = _find_steps_block(
             lines,
             after=ing_end if ing_end > 0 else 0,
         )
+        if compact and step_start < 0:
+            ing_start, ing_end, step_start, step_end = _find_compact_blocks(
+                lines, ing_start, ing_end)
+        ingredients = _extract_ingredients(lines[ing_start:ing_end], compact=compact)
         steps = _extract_steps(lines[step_start:step_end]) if step_start >= 0 else []
     else:
         # Class B fallback.
         b_ing_start, b_ing_end, b_step_start, b_step_end = _find_class_b_blocks(lines)
+        if compact and b_ing_start < 0:
+            b_ing_start, b_ing_end, b_step_start, b_step_end = _find_compact_blocks(lines, -1, -1)
         if b_ing_start >= 0:
-            ingredients = _extract_ingredients(lines[b_ing_start:b_ing_end])
+            ingredients = _extract_ingredients(lines[b_ing_start:b_ing_end], compact=compact)
             steps = _extract_steps(lines[b_step_start:b_step_end])
             # Point ingredient_anchor at the class-B start so name
             # extraction can still scan backwards from it if needed.
@@ -1194,7 +1314,8 @@ def parse_recipe_from_text(text: str) -> ImportedRecipeDto:
             steps = []
 
     ingredient_anchor = ing_start - 1 if ing_start >= 0 else -1
-    name = _extract_name(lines, meta_anchor_line, ingredient_anchor)
+    name = (_compact_name(lines) if compact
+            else _extract_name(lines, meta_anchor_line, ingredient_anchor))
 
     # Flatten steps into a plain instructions string for the ``instructions``
     # field — the existing wire has both structured ``steps`` and a
@@ -1203,6 +1324,10 @@ def parse_recipe_from_text(text: str) -> ImportedRecipeDto:
     instructions = "\n\n".join(s.text for s in steps) if steps else None
 
     is_degraded = len(ingredients) < 3
+    if instructions is None and is_degraded:
+        # Nothing to structure: hand back the words themselves, so the recipe
+        # that gets created still has them to tidy up.
+        instructions = text.strip() or None
 
     return ImportedRecipeDto(
         name=name,

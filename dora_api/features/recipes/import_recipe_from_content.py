@@ -3,8 +3,8 @@
 IMPL_PLAN_RECIPE_IMPORTER §Chunk 5 — replaces the pre-Chunk-5
 ``POST /api/recipes/import-from-url`` fetcher. The server no longer
 makes outbound HTTP requests: the user hands us the recipe text
-(Ctrl+A / Ctrl+C / Ctrl+V from the recipe page in their browser) and
-we parse it locally. Closes:
+(Ctrl+A / Ctrl+C / Ctrl+V from the recipe page in their browser, a social
+post's caption, or a photo read by ``features/ocr``) and we parse it locally. Closes:
 
 * **FU-104** (URL importer legal posture) — no companion split needed;
   the fetch moved to the user's browser via paste, so the operator of a
@@ -20,7 +20,7 @@ Flow:
    ``ImportedRecipeDto``.
 3. This handler resolves cuisine + category vocab against existing
    rows (read-only; no creation) and fuzzy-matches each ingredient's
-   ``raw_text`` against the user's ``StockItem`` set (RapidFuzz, score
+   name (``raw_text`` without its amount) against the user's ``StockItem`` set (RapidFuzz, score
    threshold 70 — unchanged from the FU-196 swap).
 4. ``source_url`` is stamped onto the DTO as metadata. Never fetched.
 
@@ -40,7 +40,10 @@ from rapidfuzz import process as fuzz_process
 from dora_api.domain.entities.category import Category
 from dora_api.domain.entities.cuisine import Cuisine
 from dora_api.domain.entities.stock_item import StockItem
-from dora_api.features.recipes._parse_recipe_from_text import parse_recipe_from_text
+from dora_api.features.recipes._parse_recipe_from_text import (
+    ingredient_name,
+    parse_recipe_from_text,
+)
 from dora_api.features.recipes.imported_recipe_dtos import (
     ImportedIngredientDto,
     ImportedRecipeDto,
@@ -105,14 +108,7 @@ class ImportRecipeFromContentHandler:
             match_id: UUID | None = None
             match_name: str | None = None
             match_score = 0
-            # The parser already stripped the qty + unit off — its
-            # ``raw_text`` is what the user typed / what the site
-            # published for the whole line (e.g. "1 pound ground
-            # turkey"); the ``rest`` from ``_parse_qty_unit`` is the
-            # readable-name portion (e.g. "ground turkey"). We fuzzy
-            # against the raw_text because it's what the parser DTO
-            # carries; RapidFuzz handles the leading qty gracefully.
-            haystack = ingredient.raw_text
+            haystack = ingredient_name(ingredient.raw_text)
             if all_names and haystack:
                 result = fuzz_process.extractOne(haystack, all_names)
                 if result is not None:

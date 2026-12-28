@@ -1,6 +1,6 @@
 ﻿# Dashy Dora — Project State
 
-**Last reviewed: 2026-11-16.**
+**Last reviewed: 2026-12-29.**
 
 This is the single front door: where every phase and workstream is up
 to, and what needs your attention. For *where things stand* this doc
@@ -22,7 +22,7 @@ Status key: ✅ done-clean · ➗ done-with-carve-outs · 🟡 active/in-progres
 
 **Release:** latest is 1.0.3 (2026-11-16); 1.0.2 (2026-11-14) was the first with desktop installers; 1.0.0 was the official first release (2026-11-12). Version, CHANGELOG and tag `v1.0.0` are on `main`; the old unpublished `v2.0.0` tag is gone. Published by the Release workflow.
 
-**What's left:** 1.0.3 is out (2026-11-16) with the Windows installer, Linux AppImage and Docker image: ingredient ranges, most-used units first, a Collections settings page and the phone ingredient-picker fix. The 1.0.2 Windows installer was tested by hand on 11-16 (SmartScreen and the tray icon still need your eyes). Redeploy Altair to 1.0.3. Open FUs: FU-992, FU-996, FU-1002, FU-1003, none blocking.
+**What's left:** 1.0.3 is out (2026-11-16) with the Windows installer, Linux AppImage and Docker image: ingredient ranges, most-used units first, a Collections settings page and the phone ingredient-picker fix. The 1.0.2 Windows installer was tested by hand on 11-16 (SmartScreen and the tray icon still need your eyes). Since then, on `main` and unreleased: recipe import from photos and social posts, and stock levels set from the recipe page. Open FUs: FU-992, FU-996, FU-1002, FU-1003, FU-1007, FU-1008, FU-1009, none blocking.
 
 ---
 
@@ -54,7 +54,7 @@ Status key: ✅ done-clean · ➗ done-with-carve-outs · 🟡 active/in-progres
 | **Products program (Dora + companion)** | ✅ complete | All eight batches closed. Loose and boxed prices kept apart (R-105). Companion fixes await commit. | [PLAN](docs/04_proposals/IMPL_PLAN_PRODUCTS_PROGRAM.md) |
 | **Prices surface** | ✅ | Logged prices are editable. Charts say "price", name their unit and tell "usual" lines apart. | [ASSESSMENT](docs/05_investigations/PRICES_SURFACE_UX_ASSESSMENT.md) |
 | **Email & notifications** | ✅ | Release notices to admins, per-user deals opt-in, nightly alert-dismissal prune. | `CHANGELOG [Unreleased]` |
-| **Recipes & cookbook** | ✅ | Costing, units and nutrition each have one source. Nutrition gaps open the ingredient's editor; kcal is edited in the facts grid; "last updated" moves only on content edits. | `recipe_cost.py` · [INVESTIGATION](docs/05_investigations/RECIPE_PRICE_UNIT_MISMATCH.md) |
+| **Recipes & cookbook** | ✅ | Import reads pasted pages, social captions (English and Chinese) and photos (server-side OCR, Docker only). Stock levels can be set from the recipe page. Costing, units and nutrition each have one source. Nutrition gaps open the ingredient's editor; kcal is edited in the facts grid; "last updated" moves only on content edits. | `recipe_cost.py` · [INVESTIGATION](docs/05_investigations/RECIPE_PRICE_UNIT_MISMATCH.md) |
 | **Shopping lists (v4)** | ✅ | Built end to end. Bulk add and level changes go in one request. 11-08: v5 built and pushed (one active list, restock on tick, Simple mode removed). Tag `v2.0.0` is on it. | [PROPOSAL_SHOPPING_LIST_UX_V5](docs/04_proposals/PROPOSAL_SHOPPING_LIST_UX_V5.md) |
 | **Dashboard** | ✅ | Nine cards with per-card errors, hide and reorder. Card row-height stretch accepted as fine. | [IMPL_PLAN_DASHBOARD_REBUILD](docs/04_proposals/IMPL_PLAN_DASHBOARD_REBUILD.md) |
 | **Reports** | ✅ | Money-gated; cards hide, widen and reorder; savings against your usual price. | [REVIEW](docs/05_investigations/REPORTS_PAGE_REVIEW.md) |

@@ -25,6 +25,10 @@ top-to-bottom.
 ## Build: desktop installers (2026-11-14)
 - [ ] Windows, by double-clicking the setup .exe: SmartScreen lets you through with "More info → Run anyway", the tray icon shows, and its Quit stops Dora.
 
+## Recipe photos and posts (2026-12-29)
+- [ ] On your phone, Cookbook → Import → Scan with camera on a real cookbook page: the text comes back readable and in order.
+- [ ] Import a real RedNote or Facebook recipe from screenshots: ingredients and steps land in the right places.
+
 ## Has photo filter, prefilled food search (2026-11-16)
 - [ ] Cookbook: turn on Has photo; only recipes with a photo stay, and the filter count goes up by one.
 - [ ] Recipe nutrition card, tap Find a food on a gap: the search box holds the pantry item's name and results load without typing.

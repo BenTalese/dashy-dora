@@ -112,6 +112,13 @@ export async function processImageFile(
     return { dataUrl, mimeType: 'image/jpeg', width, height };
 }
 
+/** A processed image as a file body, for an endpoint that takes multipart. */
+export function dataUrlToBlob(dataUrl: string): Blob {
+    const [head = '', body = ''] = dataUrl.split(',', 2);
+    const bytes = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
+    return new Blob([bytes], { type: /^data:([^;]+)/.exec(head)?.[1] ?? 'image/jpeg' });
+}
+
 async function loadAsBitmap(file: File): Promise<ImageBitmap> {
     // `createImageBitmap` is supported in every browser Dora targets and
     // handles EXIF orientation correctly when given `imageOrientation:

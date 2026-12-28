@@ -41,6 +41,40 @@ next.
 
 ---
 
+## 2026-12-29: **Recipe import from photos and social posts; stock levels from the recipe page (unreleased)**
+
+**Owner:** scan and import recipes from the camera, import from Facebook and other social media like RedNote, change
+stock levels from the recipe page (button left of the edit pencil, opens a modal); then push to GitHub and Altair.
+
+- **Photos.** New `features/ocr` (`GET /api/ocr`, `POST /api/ocr/read`): RapidOCR 3.10.1 on CPU, optional engine per
+  R-018, installed by the Dockerfile only. Models ship in the wheel, so no download and nothing leaves the server.
+  Compared with the older RapidOCR 1.4 (PP-OCRv4), which dropped spaces and read "1½" as "11" on a soft photo; 3.10
+  got the same photo right. `ocr_layout.py` is pure geometry: de-tilt, columns, tables read across, wrapped lines
+  joined. The text goes into the import dialog's field to be checked, never straight to a recipe.
+- **Social.** Decision kept: the server never fetches a URL (FU-104 legal, FU-199 SSRF), and these sites sit behind
+  logins anyway. So it's the caption or screenshots. `_normalise_shared_text.py` rewrites compact text (100 lines or
+  fewer; the shortest web page in the corpus is 137) into the page shape the parser knows, including Chinese headings
+  and amounts. `helpers/sharedPost.ts` spots a bare link, files it as the source and asks for the words.
+- **Parser fixes found on the way.** A unit could eat the front of a word ("2 large eggs" was 2 l of "arge eggs");
+  fraction glyphs weren't read; a degraded import dropped the text its toast promised to keep; pantry matching ran on
+  the whole row, so "a pinch of X" matched on "of" (now `ingredient_name`).
+- **Stock levels.** `RecipeStockLevelsDialog` behind a gauge button beside the *ingredients* pencil. Rows and the
+  write are shared with cook mode's finish dialog (`StockLevelRows`, `useStockLevelRows`). `refreshPantryFacts`
+  reloads the recipe's pantry verdicts without touching the form.
+
+**Verified:** pytest 1274 unit and the full API suite green, Vitest 955, vue-tsc, eslint. `test_recipe_import_routes`'s
+made-up "zorbsalt" became "zorbdust": short rows are now kept, and the old name really does contain Salt. Driven live
+on the scratch instance (Playwright, real engine, generated page images): two-column photo to saved recipe, Chinese
+table at 375px with the camera button, link-only hint, a level change with an unsaved edit surviving it, the finish
+dialog. Not tried: a photo from a real phone, or a real post (two lines in DORA_VERIFY).
+
+**Standards:** R-001 (shared rows instead of a copy), R-003, R-018 followed. No new rule: "text from a machine reader
+is shown before it is used" is R-068's proposal rule applied again.
+
+**Next up:** owner walks the DORA_VERIFY lines; FU-1007 to FU-1009; release 1.0.4 when asked.
+
+---
+
 ## 2026-11-16 (later): **Has photo filter + prefilled food search (for 1.0.4, unreleased)**
 
 **Owner:** add a cookbook "has photo" filter and prefill Find a food with the stock item name; push to GitHub and

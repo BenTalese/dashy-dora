@@ -65,6 +65,7 @@
     import BaseButton from 'src/components/BaseButton.vue';
     import {
         processImageFile,
+        type ProcessImageOptions,
         type ProcessedImage,
     } from 'src/services/files/imageService';
 
@@ -93,6 +94,9 @@
         /** Force the camera button on/off regardless of device detection.
          *  `'auto'` (default) shows it on touch-primary devices only. */
         forceCamera?: 'auto' | 'on' | 'off';
+        /** Overrides the install's image policy, for a photo that is read
+         *  rather than kept. */
+        imageOptions?: ProcessImageOptions;
     }>(), {
         label: '',
         takePhotoLabel: '',
@@ -103,6 +107,7 @@
         loading: false,
         disabled: false,
         forceCamera: 'auto',
+        imageOptions: () => ({}),
     });
 
     const emit = defineEmits<{
@@ -172,7 +177,7 @@
         try {
             for (const file of files) {
                 try {
-                    const processed = await processImageFile(file);
+                    const processed = await processImageFile(file, props.imageOptions);
                     emit('pick', processed);
                 }
                 catch (err) {

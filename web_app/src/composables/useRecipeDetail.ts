@@ -264,6 +264,22 @@ function createRecipeDetail() {
         void loadSubstitutes();
     }
 
+    /** Pull the server's pantry verdicts (missing, expiring, cookable) again
+     *  after a stock level changed. Leaves `form` alone, so an unsaved edit
+     *  elsewhere on the page survives it. A failed refetch is silent: the
+     *  level is saved, and the chips catch up on the next load. */
+    async function refreshPantryFacts() {
+        const id = recipeId.value;
+        try {
+            const fresh = await recipeApi.getAsync(id);
+            if (id !== recipeId.value) return;
+            recipe.value = fresh;
+            void loadSubstitutes();
+        } catch (err) {
+            console.warn('Refreshing the recipe after a stock change failed', err);
+        }
+    }
+
     // ── Ingredient names ────────────────────────────────────────────────
     function stockItemName(row: IngredientForm): string | null {
         if (!row.stock_item_id) return null;
@@ -480,6 +496,7 @@ function createRecipeDetail() {
         canSave,
         onSave,
         loadRecipe,
+        refreshPantryFacts,
         ingredientLabel,
         stockItemName,
         missingIngredients,

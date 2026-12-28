@@ -44,41 +44,14 @@
             <div class="text-body2 q-mb-sm">
                 Update stock levels of the ingredients you used.
             </div>
-            <div class="finish-list">
-                <div
-                    v-for="row in finishRows"
-                    :key="row.targetStockItemId"
-                    class="finish-row"
-                >
-                    <StockLevelPicker
-                        :level-id="row.selectedLevelId"
-                        :label="`Stock level for ${row.targetName}`"
-                        @select="row.selectedLevelId = $event"
-                    />
-                    <div class="finish-row__name">
-                        <div>{{ row.targetName }}</div>
-                        <div class="finish-row__level text-caption">
-                            {{ levelNameFor(row.selectedLevelId) }}
-                        </div>
-                    </div>
-                    <!-- Owner feedback 2026-09-03: *"incorrect old shopping
-                         cart button in use… it doesn't add to a list when
-                         one actually does exist, and it tells me to set up
-                         a primary list"*. It was a hand-rolled button
-                         reading `quickAddTargetListId`, which is non-null
-                         only when exactly ONE draft list exists — every
-                         other case fell into a bail-out toast naming
-                         "primary lists", a concept retired in C-7 Chunk 2.
-                         The shared `AddToListButton` is the sanctioned
-                         path: it resolves the target (prompting on 2+
-                         drafts), shows on-list state, and toggles back
-                         off. -->
-                    <AddToListButton
-                        variant="row"
-                        :stock-item-id="row.targetStockItemId"
-                    />
-                </div>
-            </div>
+            <StockLevelRows :rows="finishRows" @select="select">
+                <!-- Owner feedback 2026-09-03: the shared `AddToListButton` is
+                     the sanctioned path. It resolves the target (prompting on
+                     2+ drafts), shows on-list state, and toggles back off. -->
+                <template #action="{ row }">
+                    <AddToListButton variant="row" :stock-item-id="row.stockItemId" />
+                </template>
+            </StockLevelRows>
         </q-card-section>
         <!-- The meal count only exists in a batch-cooking household
              (FU-615 — `batch_features_enabled`). In a "fresh" household
@@ -131,14 +104,13 @@
     import BaseTooltip from 'src/components/BaseTooltip.vue';
     import NumberStepper from 'src/components/NumberStepper.vue';
     import type { SessionSwap } from 'src/components/recipes/CookIngredientsPanel.vue';
-    import StockLevelPicker from 'src/components/stock/StockLevelPicker.vue';
+    import StockLevelRows from 'src/components/stock/StockLevelRows.vue';
     import { useCookingPolicy } from 'src/composables/useCookingPolicy';
+    import { useStockLevelRows } from 'src/composables/useStockLevelRows';
     import type { Recipe } from 'src/models/recipe';
     import RecipeApiService from 'src/services/api/recipeApiService';
     import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
     import { useRecipeStore } from 'src/stores/recipeStore';
-    import { useStockItemStore } from 'src/stores/stockItemStore';
-    import { useStockLevelStore } from 'src/stores/stockLevelStore';
     import { ICONS } from 'src/style/icons';
 
     const props = defineProps<{
@@ -156,8 +128,6 @@
 
     const $q = useQuasar();
     const recipeStore = useRecipeStore();
-    const stockItemStore = useStockItemStore();
-    const stockLevelStore = useStockLevelStore();
     const recipeApiService = new RecipeApiService();
     const { batchEnabled } = useCookingPolicy();
 
@@ -170,30 +140,11 @@
     // item is already on is the no-op, so "unchanged" needs no option of its
     // own — and it is the default, where the old flow defaulted to writing a
     // level drop onto every ingredient of every recipe you finished.
-    type FinishRow = {
-        // After session swaps: the stock item whose level we actually
-        // touch on finish (the substitute, not the original recipe item).
-        targetStockItemId: string;
-        targetName: string;
-        /** Where the item sits now — the write is skipped when the selection
-         *  still matches this. `undefined` when the stock item hasn't loaded. */
-        currentLevelId: string | undefined;
-        selectedLevelId: string | undefined;
-    };
     const finishing = ref(false);
     const finishMealsCooked = ref<number>(0);
-    const finishRows = ref<FinishRow[]>([]);
+    const { rows: finishRows, setRows, select, applyAsync } = useStockLevelRows();
 
-    /** The selected level's name, printed under the ingredient name. The
-     *  picker itself is a colour swatch, and a colour on its own is not an
-     *  answer in a list you read row by row — the segments it replaced said
-     *  the word, so the row has to. */
-    function levelNameFor(levelId: string | undefined): string {
-        if (!levelId) return 'No level set';
-        return stockLevelStore.levelById.get(levelId)?.name ?? '';
-    }
-
-    function buildFinishRows(): FinishRow[] {
+    function buildFinishRows() {
         // finish ranges over every ingredient on the recipe,
         // applying any session swaps. The user no longer ticks ingredients
         // mid-cook; cooking the recipe implies using all of them.
@@ -202,75 +153,36 @@
         // (stock_item_id === null) can't participate in the finish flow
         // (no stock item to decrement). They're skipped here; the cook
         // still succeeds for the linked ingredients.
-        //
-        // One row per stock item: the same item used twice, or a swap onto
-        // an item the recipe already uses, would otherwise give two pickers
-        // writing the same level (and a duplicate v-for key). First wins.
-        const rows: FinishRow[] = [];
-        const seen = new Set<string>();
-        for (const ing of props.recipe?.ingredients ?? []) {
-            if (ing.stock_item_id === null) continue;
+        setRows((props.recipe?.ingredients ?? []).flatMap((ing) => {
+            if (ing.stock_item_id === null) return [];
+            // After a session swap the level we touch is the substitute's.
             const swap = props.swaps.get(ing.stock_item_id);
-            const targetId = swap?.substituteId ?? ing.stock_item_id;
-            if (seen.has(targetId)) continue;
-            seen.add(targetId);
-            const item = stockItemStore.byId.get(targetId);
-            const fallbackName = swap?.substituteName ?? ing.stock_item_name ?? ing.raw_text ?? '';
-            rows.push({
-                targetStockItemId: targetId,
-                targetName: item?.name ?? fallbackName,
-                currentLevelId: item?.stock_level_id,
-                selectedLevelId: item?.stock_level_id,
-            });
-        }
-        return rows;
+            return [{
+                stockItemId: swap?.substituteId ?? ing.stock_item_id,
+                fallbackName: swap?.substituteName ?? ing.stock_item_name ?? ing.raw_text ?? '',
+            }];
+        }));
     }
 
     /** Open the dialog on rows built from the recipe and swaps as they are
      *  now. Rebuilt on every call, so a second "finish" starts fresh. */
     function show() {
-        finishRows.value = buildFinishRows();
+        buildFinishRows();
         open.value = true;
     }
 
     async function confirmFinish() {
         finishing.value = true;
         try {
-            // Fan out per-row level updates with fail-soft semantics: one
-            // failed item doesn't take down the rest of the batch.
-            // tag each finish-driven level change as a
-            // `cook` consumption so the server persists a ConsumptionEvent
-            // (the depletion leg of the loop). The server only records one
-            // when the level actually drops, so an "unchanged"/manual-up row
-            // that slips through carries no false consumption signal.
+            // Tag each finish-driven level change as a `cook` consumption so
+            // the server persists a ConsumptionEvent (the depletion leg of the
+            // loop). It only records one when the level actually drops, and a
+            // row left on its level isn't written at all.
             const recipeId = props.recipe?.recipe_id;
-            const updates = finishRows.value
-                .map((row) => {
-                    // A row still sitting on the level it arrived at is the
-                    // "unchanged" case — no write, and so no ConsumptionEvent.
-                    const target = row.selectedLevelId;
-                    if (!target || target === row.currentLevelId) return null;
-                    return {
-                        stock_item_id: row.targetStockItemId,
-                        stock_level_id: target,
-                        consumption_source: 'cook' as const,
-                        ...(recipeId ? { consumption_recipe_id: recipeId } : {}),
-                    };
-                })
-                .filter((u): u is NonNullable<typeof u> => u !== null);
-            const settled = await Promise.allSettled(
-                updates.map((u) => stockItemStore.updateStockLevelAsync(u)),
-            );
-            const failed = settled.filter((r) => r.status === 'rejected').length;
-            if (failed > 0) {
-                // Fail-soft is right for the batch, silent is not: say which
-                // part didn't land before the celebration (finalisation 04-R5).
-                $q.notify({
-                    type: 'negative',
-                    message: `Couldn't update ${failed} stock level${failed === 1 ? '' : 's'}.`,
-                    caption: 'Check them on the Stock page.',
-                });
-            }
+            await applyAsync({
+                consumption_source: 'cook',
+                ...(recipeId ? { consumption_recipe_id: recipeId } : {}),
+            });
 
             let mealsCooked = 0;
             const recipe = props.recipe;
@@ -322,37 +234,6 @@
 </script>
 
 <style scoped lang="scss">
-    // Finish rows: [level swatch] name + level name ... [cart]. One line at
-    // every width now — the segmented control that used to wrap under the name
-    // on a phone is a 32px square, so the row no longer needs a wrap rule.
-    .finish-list {
-        max-height: 50vh;
-        overflow-y: auto;
-        border: 1px solid var(--border-default);
-        border-radius: var(--radius-md);
-    }
-    .finish-row {
-        display: flex;
-        align-items: center;
-        gap: var(--space-3);
-        // The level swatch wears a dashed uncertainty ring that bleeds 5px
-        // past the button; the vertical padding keeps it off the divider.
-        padding: var(--space-3);
-        border-bottom: 1px solid var(--divider);
-    }
-    .finish-row:last-child {
-        border-bottom: none;
-    }
-    .finish-row__name {
-        flex: 1 1 auto;
-        min-width: 0;
-        font-weight: 500;
-        overflow-wrap: anywhere;
-    }
-    .finish-row__level {
-        font-weight: 400;
-        color: var(--text-secondary);
-    }
     .finish-meals {
         display: flex;
         align-items: center;

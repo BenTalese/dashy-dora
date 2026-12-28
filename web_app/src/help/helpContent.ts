@@ -345,10 +345,10 @@ export const HELP_TOPICS: HelpTopic[] = [
             },
             {
                 slug: 'import-paste',
-                title: 'Import a recipe by pasting',
-                summary: 'Cookbook → Import. Paste a page’s text and Dora picks out the name, times, servings, ingredients and steps.',
-                how: 'On Android, share the page to Dora instead.',
-                note: 'Matching to your pantry is fuzzy. Check the rows.',
+                title: 'Import a recipe',
+                summary: 'Cookbook → Import. Paste a web page or a post’s caption, or scan a photo, and Dora picks out the name, times, servings, ingredients and steps.',
+                how: 'For Facebook, Instagram, RedNote and the like, copy the caption or add screenshots. A link on its own isn’t enough: Dora doesn’t open links.',
+                note: 'Check the text before importing, amounts most of all. Matching to your pantry is fuzzy.',
             },
             {
                 slug: 'unlinked-bulk',
