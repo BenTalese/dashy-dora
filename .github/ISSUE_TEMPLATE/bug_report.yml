@@ -50,7 +50,7 @@ body:
       options:
         - Docker (self-hosted)
         - Local dev (Python + Quasar)
-        - Desktop app (Windows / macOS / Linux)
+        - Desktop app (Windows / Linux)
         - Mobile app / installed PWA
         - Not sure
     validations:

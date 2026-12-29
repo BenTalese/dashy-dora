@@ -1,17 +1,15 @@
-# Native mobile builds — Dashy Dora
+# Android build — Dashy Dora
 
 **Landed:** P8-10, 2026-07-04. Capacitor 8 wraps the existing Quasar SPA
-for iOS and Android. **One codebase, no SPA fork** — the same
+for Android. **One codebase, no SPA fork** — the same
 `web_app/src/**` that runs on the desktop PWA is what ships inside the
-native shells.
+app. There is no iOS build and none is planned.
 
 ## What's here
 
 - `web_app/src-capacitor/` — Capacitor project (own `package.json`,
   its own `node_modules`).
 - `web_app/src-capacitor/android/` — Android Studio project.
-- `web_app/src-capacitor/ios/` — Xcode project (scaffolded only, never
-  built — needs a Mac session).
 - `web_app/src-capacitor/capacitor.config.json` — appId, appName,
   webDir, platform overrides.
 
@@ -28,10 +26,6 @@ Capacitor plugins installed at scaffold time:
   - Build tools: `34.0.0`
   - Set `ANDROID_HOME` / `ANDROID_SDK_ROOT` before running any build.
 - **Node 20+** — same runtime the SPA already uses.
-
-For iOS builds you need a Mac with Xcode 15+ and (for a store upload) an
-Apple Developer Program account ($99/yr). Neither is required to keep the
-scaffold in the tree.
 
 ## Build an Android APK
 
@@ -83,12 +77,6 @@ wants proactive alerts on their phone, the PWA-install path is the
 supported route today; a native push bridge via
 `@capacitor/push-notifications` + FCM is a future prompt (see
 `DORA_FOLLOWUPS.md` FU-native-push).
-
-## iOS
-
-The `ios/` folder exists so a future Mac session can open the Xcode
-project directly. There is no CI matrix, no signing certs, no
-provisioning profile — that all lands the day someone needs iOS.
 
 ## Live-reload during development
 

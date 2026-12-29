@@ -163,7 +163,7 @@ export default defineConfig((ctx): any => {
             // so the one canonical frontend-output path stays mode-agnostic: the
             // whole serving layer keys off `dist/spa` (nginx.conf, dora_api
             // serve_spa.py, the PyInstaller `dora.spec` data tuple, packaging/
-            // build-{linux,macos}.sh, and the Playwright e2e harness). A PWA is
+            // build-linux.sh, and the Playwright e2e harness). A PWA is
             // still fundamentally the SPA bundle plus a service worker + manifest,
             // so one output path serves both modes — cheaper and less error-prone
             // than threading a second `dist/pwa` path through seven consumers.
@@ -436,9 +436,7 @@ export default defineConfig((ctx): any => {
         },
 
         // Full list of options: https://v2.quasar.dev/quasar-cli-vite/developing-cordova-apps/configuring-cordova
-        cordova: {
-            // noIosLegacyBuildFlag: true, // uncomment only if you know what you are doing
-        },
+        cordova: {},
 
         // Full list of options: https://v2.quasar.dev/quasar-cli-vite/developing-capacitor-apps/configuring-capacitor
         capacitor: {
@@ -462,11 +460,6 @@ export default defineConfig((ctx): any => {
 
             packager: {
                 // https://github.com/electron-userland/electron-packager/blob/master/docs/api.md#options
-                // OS X / Mac App Store
-                // appBundleId: '',
-                // appCategoryType: '',
-                // osxSign: '',
-                // protocol: 'myapp://path',
                 // Windows only
                 // win32metadata: { ... }
             },

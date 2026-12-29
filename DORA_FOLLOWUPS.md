@@ -29,6 +29,12 @@ long session summary. Distinct from the other logs:
 ## Entry template
 
 ```
+## [OPEN] FU-1010 - Android app may be refused by a dev backend
+- **Raised:** 2026-12-29 (removing the iOS origins)
+- **Type:** finding
+- **What:** the dev CORS defaults in `configuration_manager.py` list `http://localhost` for the Android app, but `capacitor.config.json` sets `androidScheme: https`, so its origin should be `https://localhost`. Read from the config, not tried on a device. Installs that set `DORA_CORS_ORIGINS` are unaffected by the default.
+- **Recommended resolution:** next time the Android app is run against a dev backend
+
 ## [OPEN] FU-NNN — short title
 - **Raised:** YYYY-MM-DD (prompt id / task)
 - **Type:** follow-up | deferred job | leftover | finding
@@ -59,19 +65,12 @@ long session summary. Distinct from the other logs:
 - **Why deferred:** native Android work that needs an APK build and a real phone to check.
 - **Recommended resolution:** when the owner wants it
 
-## [OPEN] FU-1007 - Desktop installers can't read recipe photos
-- **Raised:** 2026-12-29 (recipe photo import)
+## [OPEN] FU-1003 — Desktop installers aren't code-signed
+- **Raised:** 2026-11-13 (desktop installers); Mac half dropped 2026-12-29 (owner: never releasing on Apple)
 - **Type:** deferred job
-- **What:** RapidOCR is installed by the Dockerfile only (R-018). The desktop build hides the photo buttons. Bundling it adds OpenCV, onnxruntime and 30 MB of models to each installer, and `dora.spec` would need its data files.
-- **Why deferred:** size against value is the owner's call.
-- **Recommended resolution:** before the next desktop release
-
-## [OPEN] FU-1003 — Desktop installers: no macOS build, nothing code-signed
-- **Raised:** 2026-11-13 (desktop installers)
-- **Type:** deferred job
-- **What:** releases ship Windows and Linux only; macOS was dropped from the Release workflow (owner, 2026-11-14), though `build-macos.sh --dmg` and the `BUNDLE` in `dora.spec` remain for building it yourself (untested). A Mac release would need a `macos-latest` (arm64) and an x64 runner entry, plus signing + notarization to open without Gatekeeper's warning. The Windows installer isn't signed either, so SmartScreen warns (README documents the step); signing needs a code-signing certificate as a repo secret.
-- **Why deferred:** both cost money and are owner decisions (Distribution Spec open questions).
-- **Recommended resolution:** when someone asks for a Mac build, or when the owner decides to pay for signing
+- **What:** the Windows installer isn't signed, so SmartScreen warns (README documents the step). Signing needs a code-signing certificate as a repo secret.
+- **Why deferred:** costs money; owner decision (Distribution Spec open questions).
+- **Recommended resolution:** when the owner decides to pay for signing
 
 ## [OPEN] FU-1002 — Workflow actions target Node 20
 - **Raised:** 2026-11-12 (1.0.0 Release run)

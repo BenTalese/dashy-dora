@@ -4,7 +4,7 @@
 // to do with URLs; `isIosSafari` lived in the PWA lifecycle composable.
 import { Capacitor } from '@capacitor/core';
 
-/** Inside the Capacitor shell (Android / iOS), not a browser tab. */
+/** Inside the Capacitor shell (Android), not a browser tab. */
 export function isNativePlatform(): boolean {
     try {
         return Capacitor.isNativePlatform();

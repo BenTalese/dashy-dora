@@ -10,12 +10,17 @@ bump means a schema or configuration change you need to act on when upgrading.
 - **Cookbook "Has photo" filter.** A quick filter chip that shows only recipes with a photo.
 - **Scan a recipe with the camera.** Cookbook → Import takes photos of a page, or screenshots, and reads the text on
   your own server (English and Chinese). Two-column pages come out in order. Check the text, then import. The photo
-  isn't kept. Docker installs only for now.
+  isn't kept. Works in Docker and in the desktop apps, whose downloads grow by about 100 MB for it.
 - **Import from Facebook, Instagram, RedNote (小红书) and other posts.** The importer reads captions: emoji bullets,
   hashtags, missing headings, and Chinese ingredient lists and amounts. Paste the caption or add screenshots; Dora
   doesn't open links, and says so when a link is all it got.
 - **Set stock levels from a recipe.** A button beside the ingredient list's pencil opens every linked ingredient with
   its level. Unsaved edits to the recipe are left alone.
+
+### Removed
+
+- **Building Dora for Mac and iOS.** The Mac build script and the unbuilt iOS project are gone; neither was ever
+  released. Dora still works in any browser, iPhones included.
 
 ### Changed
 

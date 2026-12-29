@@ -35,8 +35,8 @@ infer them statically:
    are read from disk at runtime — ship as data.
 """
 import os
-import re
 import sys
+from importlib.util import find_spec
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
@@ -101,8 +101,6 @@ hiddenimports += collect_submodules("dependency_injector")
 # system `gi`, which doesn't bundle (see desktop_app.py).
 if sys.platform.startswith("win"):
     hiddenimports += ["pystray._win32"]
-elif sys.platform == "darwin":
-    hiddenimports += ["pystray._darwin"]
 else:
     hiddenimports += ["pystray._xorg"] + collect_submodules("Xlib")
 
@@ -149,6 +147,19 @@ if os.path.isdir("packaging/piper"):
 if os.path.isdir("packaging/voices"):
     datas += [("packaging/voices", "voices")]
 
+# The recipe photo reader (requirements-ocr.txt). Its models and config are data
+# files inside the package, and it loads its engine by name. Optional: without
+# it the build still succeeds and the import dialog has no photo buttons.
+if find_spec("rapidocr") and find_spec("onnxruntime"):
+    datas += collect_data_files("rapidocr")
+    hiddenimports += ["rapidocr.main"]
+    # numpy's C core imports some of its Python modules itself, which analysis
+    # can't see and numpy's own hook doesn't name.
+    hiddenimports += collect_submodules(
+        "numpy._core", filter=lambda name: ".tests" not in name)
+else:
+    print("WARNING: requirements-ocr.txt isn't installed; this bundle can't read recipe photos")
+
 # ── Analysis / build ────────────────────────────────────────────────
 a = Analysis(
     ["desktop_app.py"],
@@ -185,10 +196,6 @@ exe = EXE(
     upx=False,        # UPX-compressed binaries trip AV; not worth it
     console=False,    # GUI app — no console window on Windows
     disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
     icon=["packaging/icons/dora.png"],
 )
 coll = COLLECT(
@@ -200,25 +207,3 @@ coll = COLLECT(
     upx_exclude=[],
     name="Dora",
 )
-
-# ── macOS app bundle ────────────────────────────────────────────────
-# On macOS, also wrap the one-folder output into `dist/Dora.app` so it
-# can sit in /Applications and be packed into a .dmg
-# (`build-macos.sh --dmg`). PyInstaller ad-hoc signs it, which Apple
-# Silicon needs before it will run anything.
-if sys.platform == "darwin":
-    _version_src = open("dora_api/features/help/version_info.py", encoding="utf-8").read()
-    _version = re.search(r'^CURRENT_VERSION\s*=\s*"([^"]+)"', _version_src, re.M).group(1)
-    app = BUNDLE(
-        coll,
-        name="Dora.app",
-        icon="packaging/icons/dora.png",
-        bundle_identifier="io.github.bentalese.dashydora",
-        version=_version,
-        info_plist={
-            "CFBundleDisplayName": "Dashy Dora",
-            "CFBundleName": "Dora",
-            "CFBundleShortVersionString": _version,
-            "NSHighResolutionCapable": True,
-        },
-    )

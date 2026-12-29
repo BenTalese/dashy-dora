@@ -332,6 +332,11 @@ there is worth extracting, that's fine — no section needed.
   specific `n`/`a` etc.) and `ShortcutsCheatsheet.vue` — all kept. If
   power-user discoverability becomes a real ask later, the cheatsheet is
   the place to surface it, not a hidden Ctrl-K modal.
+- **Mac and iOS builds** (`build-macos.sh`, the `.app`/`.dmg` steps in
+  `dora.spec`, `src-capacitor/ios/`, `@capacitor/ios`). Removed 2026-12-29:
+  the owner will never release on Apple. Older docs that plan for them are
+  history. **NOT removed:** browser support for people opening Dora in Safari
+  (home-screen icons, the install hint, the audio unlock).
 
 ## Naming
 

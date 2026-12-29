@@ -2725,7 +2725,6 @@ _(Needs a destructive re-seed to load the "Belief: …" demo items — restart t
 - [ ] Open a recipe → **Cook mode** → screen stays awake through the whole session (no auto-lock) even with no touch input for 2+ min
 - [ ] Open a shopping list → **Start shopping** → screen stays awake for the shop session; leaving shop mode (Finish & restock, or navigating away) releases the lock and the screen dims normally
 - [ ] Settings → Notifications → Push toggle reads as **Unsupported** on the native app (no browser Push API in the WebView); PWA-install path still exposes push
-- [ ] iOS platform folder (`src-capacitor/ios/`) exists but is deliberately unbuilt on this Linux dev box — verify only that the folder is present + committed; the actual Xcode build is a future prompt
 
 ## StoresSettings logo upload — origin FU-335
 *(Dialog body won't paint in the hidden pane; the two-button Add↔Change `(camera)`/`(file)` + swatch + Remove structure is source-confirmed (shared `ImageSourcePicker`). Interactions below need a real OS file picker → owner/device-walk.)*
@@ -3850,7 +3849,7 @@ Verified live via DOM/computed-style (structure + forced-dark confirmed); these 
 ## Build / install / desktop
 
 ### Windows desktop build script — origin FU-327
-*Requires a Windows box with Python 3.11, Node + npm, and Xcode-free
+*Requires a Windows box with Python 3.11, Node + npm, and
 PowerShell 5+. Author has no Windows dev machine at this session
 close-time; walked opportunistically.*
 - [ ] `pip install -r requirements.txt` completes (pywebview + pyinstaller install cleanly on Windows Python 3.11)
@@ -3861,18 +3860,6 @@ close-time; walked opportunistically.*
 - [ ] Data persists to `%LOCALAPPDATA%\Dora\` (check the folder exists after first save)
 - [ ] `-SkipSpa` reuses an existing `web_app\dist\spa\` build (skip SPA build step; PyInstaller step still runs)
 - [ ] `-SkipPyInstaller` runs only the SPA build (early-exit before PyInstaller)
-
-### macOS desktop build script — origin FU-327
-*Requires a macOS box with Python 3.11, Node + npm, and Xcode command-
-line tools (`xcode-select --install`). Author has no macOS dev
-machine at this session close-time; walked opportunistically.*
-- [ ] `pip install -r requirements.txt` completes on the target Python (Apple Silicon: arm64 Python; Intel: x86_64 Python — the interpreter arch determines the bundle arch)
-- [ ] `./packaging/build-macos.sh --clean` runs SPA build, auto-detects arch (arm64 → `macos_aarch64`, x86_64 → `macos_x64`) and fetches matching Piper, fetches default voice, runs `pyinstaller --noconfirm dora.spec` — no crashes past the "OK. Bundle at dist/Dora/Dora" line
-- [ ] `dist/Dora/Dora` exists, is executable (`ls -l` shows `-rwxr-xr-x`), and launches — Dora window opens, SPA loads
-- [ ] Piper voice works out-of-box: Settings → Voice → Amy shows `status: ready`; cook-mode narration plays through WKWebView audio (also exercises the FU-287 iOS/WKWebView primer)
-- [ ] Data persists to `~/Library/Application Support/Dora/` (check the folder exists after first save)
-- [ ] `--arch macos_x64` on an Apple Silicon Mac fetches the Intel Piper tarball (verify `packaging/piper/piper` is `Mach-O x86_64` via `file`); the bundle interpreter arch still matches the venv you're building in
-- [ ] `--skip-spa` and `--skip-pyinstaller` flags behave the same as `build-linux.sh`
 
 ### Fresh-install first-admin bootstrap — origin FU-200
 *Requires a clean DB — delete `data/dora.db` (or point `DORA_DB_PATH` at a fresh file) and restart the API.*
@@ -3892,7 +3879,7 @@ machine at this session close-time; walked opportunistically.*
 - [ ] If Amy isn't Ready, check: GitHub Actions / build runner blocking HF download (look for WARN line); spec's `if os.path.isdir(...)` guard hiding a path mismatch; `bundled_voices_dir`'s `_MEIPASS`/`packaging/voices` path search missing the runner's layout
 
 ### Piper synthesis + browser walk — origin FU-291
-*Needs env with Piper present (Docker, desktop bundle, or `pip install piper-tts` on Linux/macOS)*
+*Needs env with Piper present (Docker, desktop bundle, or `pip install piper-tts` on Linux)*
 - [ ] Settings → Voice: download a voice → it flips to Ready
 - [ ] Preview each voice; switch engine
 - [ ] Dora chat with "speak replies" on
@@ -4055,15 +4042,14 @@ tooltip renders (not clipped), and the copy reads correctly.*
 - [ ] Dark mode + all themes: `(?)` icon inherits colour from parent context (R-002); no hardcoded colour bleeds through
 - [ ] Mobile viewport: tooltips are readable at 360px (may need to reflow); long-press activates them
 
-### iOS / macOS-WKWebView audio-unlock primer — origin FU-287
-*Needs iPhone / iPad (Safari) or the macOS desktop bundle (WKWebView).
+### iOS Safari audio-unlock primer — origin FU-287
+*Needs iPhone / iPad (Safari).
 User doesn't have iOS device access as of 2026-07-03 — sits until then.
 Every other platform: no visible effect; already worked.*
 - [ ] iOS Safari, `speechEnabled` on, `voice_engine=piper`: open Dora chat → type a message → tap send → **Dora's reply plays audibly** (this is the flow that used to lose the gesture credit across the LLM `await` + synth fetch)
 - [ ] Same setup, `voice_engine=browser`: reply plays via browser SpeechSynthesis (browser voice was more forgiving but subject to the same gate; primer helps here too)
 - [ ] Cook mode on iOS Safari: **start the app, tap around a bit (any interaction), then enter cook mode → "next step" narration plays** — no gesture is needed on the "next" tap itself; the session-level primer covers subsequent voice narration
 - [ ] Timer-narration edge case (documented, best-effort): start a timer in cook mode, leave the tab open several minutes without interacting → timer completes → **visible Notify still fires** (load-bearing signal); audio narration + finish tone may or may not — do not treat their absence as a regression
-- [ ] macOS desktop bundle (WKWebView): same three checks as iOS — chat reply, cook-mode step narration, in-session timer narration
 - [ ] Android Chrome + desktop Chrome/Firefox: **no regression** — voice output still works, nothing sounds different. First-gesture briefly plays a silent muted `data:audio/wav` primer (44 bytes); should be inaudible and invisible in DevTools' network tab
 - [ ] Reload the page → primer fires again on the next gesture (session-scoped, not persisted)
 

@@ -12,10 +12,10 @@ name: Release
 #        - Windows  Dora-vX.Y.Z-windows-x64-setup.exe   (Inno Setup)
 #        - Linux    Dora-vX.Y.Z-linux-x86_64.AppImage
 #      Each is then started on its runner (Windows: installed first) and
-#      must answer /api/health and hand a second launch over to the running
-#      copy, so a bundle that can't boot fails the release. No macOS build
-#      (FU-1003). Neither is code-signed; the README's install section has
-#      the SmartScreen step.
+#      must answer /api/health, hand a second launch over to the running
+#      copy and read a recipe photo, so a bundle that can't boot or lost
+#      its photo reader fails the release. Neither is code-signed
+#      (FU-1003); the README's install section has the SmartScreen step.
 #   3. Builds the monolithic Docker image (linux/amd64) and pushes it
 #      to ghcr.io tagged BOTH `vX.Y.Z` AND `latest` so pin-this-version
 #      deploys + self-hosters tracking latest both work. Runs only once
@@ -170,7 +170,7 @@ jobs:
               with:
                   python-version: "3.11"
                   cache: pip
-                  cache-dependency-path: requirements.txt
+                  cache-dependency-path: requirements*.txt
 
             - name: Install dependencies
               shell: bash
@@ -179,7 +179,7 @@ jobs:
                   (cd web_app && npm ci)
                   python -m pip install --upgrade pip
                   # Pillow (also pystray's) makes the installer's .ico.
-                  pip install -r requirements.txt
+                  pip install -r requirements.txt -r requirements-ocr.txt
 
             # ── Windows: PyInstaller → Inno Setup ─────────────────────
             - name: Install Inno Setup
@@ -236,6 +236,8 @@ jobs:
                   if ($health.schema_version_db -ne $health.schema_version) { throw "Migrations didn't reach head" }
                   $second = Start-Process $exe -Wait -PassThru
                   if ($second.ExitCode -ne 0) { throw "Second launch exited $($second.ExitCode)" }
+                  python packaging\smoke_photo_reading.py
+                  if ($LASTEXITCODE -ne 0) { throw "The installed app can't read a recipe photo" }
                   Stop-Process -Id $dora.Id -Force
                   Start-Sleep -Seconds 2
                   $uninstall = Start-Process (Join-Path $env:LOCALAPPDATA 'Programs\Dora\unins000.exe') -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
@@ -268,6 +270,7 @@ jobs:
                   fi
                   python -c "import json,sys; h=json.load(open(sys.argv[1])); print('Dora', h['version'], 'db', h['db'], 'schema', h['schema_version_db']); sys.exit(h['schema_version_db'] != h['schema_version'])" "$RUNNER_TEMP/health.json"
                   timeout 60 "$APP"
+                  python packaging/smoke_photo_reading.py
                   kill "$DORA_PID"
                   echo "Started, handed off a second launch, stopped."
 

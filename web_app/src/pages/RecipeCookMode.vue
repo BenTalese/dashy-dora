@@ -634,7 +634,7 @@
         pause: pauseTimer,
         reset: resetCookTimer,
     } = useCookTimer({
-        // On iOS / macOS WKWebView a timer callback is not a user activation,
+        // On iOS Safari a timer callback is not a user activation,
         // so `speak()` and `playTimerFinishTone()` are subject to the autoplay
         // gate; `useSpeechOutput` primes audio on the first gesture, which
         // covers most timers. The toast is the load-bearing "done" signal;

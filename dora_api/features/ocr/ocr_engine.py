@@ -1,10 +1,10 @@
 """Read the printed text off a photo, on this server (RapidOCR, CPU).
 
 An optional engine with the same shape as Piper and Whisper (R-018 / ADR-013):
-the Docker image installs it, `requirements.txt` doesn't, and without it the
-photo import says so instead of failing. Its models ship inside the package and
-read English and Chinese alike, so nothing is downloaded and no picture leaves
-the install.
+the Docker image and the desktop bundles install `requirements-ocr.txt`, a
+plain `requirements.txt` install doesn't, and without it the photo import says
+so instead of failing. Its models ship inside the package and read English and
+Chinese alike, so nothing is downloaded and no picture leaves the install.
 """
 import importlib.util
 import io

@@ -1,7 +1,7 @@
 import AxiosHttpClient from './axiosHttpClient';
 
 /** Reading the text off a photo, on the server. `unavailable` means the engine
- *  isn't installed there (the desktop build doesn't carry it). */
+ *  isn't installed there. */
 export type OcrStatus = 'unavailable' | 'ready';
 
 export default class OcrApiService {

@@ -1,0 +1,7 @@
+# The engine that reads recipe photos (dora_api/features/ocr). Optional, so not
+# in requirements.txt (R-018): without it the import dialog has no photo buttons.
+# Installed by the Dockerfile and before building a desktop bundle. The English
+# and Chinese models are inside the wheel, so nothing is downloaded at run time.
+rapidocr==3.10.1
+# RapidOCR leaves the choice of runtime to the installer.
+onnxruntime

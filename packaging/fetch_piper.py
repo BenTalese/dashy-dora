@@ -45,8 +45,6 @@ _ASSETS = {
     "linux_x86_64":   ("piper_linux_x86_64.tar.gz",   "tar", "piper"),
     "linux_aarch64":  ("piper_linux_aarch64.tar.gz",  "tar", "piper"),
     "windows_amd64":  ("piper_windows_amd64.zip",     "zip", "piper.exe"),
-    "macos_x64":      ("piper_macos_x64.tar.gz",      "tar", "piper"),
-    "macos_aarch64":  ("piper_macos_aarch64.tar.gz",  "tar", "piper"),
 }
 
 _DEST = Path(__file__).resolve().parent / "piper"
@@ -57,8 +55,6 @@ def _detect_platform() -> str:
     machine = platform.machine().lower()
     if system == "windows":
         return "windows_amd64"
-    if system == "darwin":
-        return "macos_aarch64" if machine in ("arm64", "aarch64") else "macos_x64"
     # linux
     return "linux_aarch64" if machine in ("arm64", "aarch64") else "linux_x86_64"
 

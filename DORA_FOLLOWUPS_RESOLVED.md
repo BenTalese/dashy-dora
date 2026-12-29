@@ -10,6 +10,14 @@ resolutions go at the **top**.
 
 ---
 
+## [RESOLVED] FU-1007 - Desktop installers can't read recipe photos
+- **Raised:** 2026-12-29 (recipe photo import)
+- **Type:** deferred job
+- **What:** RapidOCR is installed by the Dockerfile only (R-018). The desktop build hides the photo buttons. Bundling it adds OpenCV, onnxruntime and 30 MB of models to each installer, and `dora.spec` would need its data files.
+- **Why deferred:** size against value is the owner's call.
+- **Recommended resolution:** before the next desktop release
+- **Resolved 2026-12-29:** `dora.spec` bundles the reader when `requirements-ocr.txt` is installed; the release workflow installs it and makes each built app read a picture. Linux built and run; Windows is first tried by the next release run.
+
 ## [RESOLVED] FU-1009 - Free text ingredients show their amount twice
 - **Raised:** 2026-12-29 (recipe photo and caption import)
 - **Type:** finding

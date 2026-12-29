@@ -231,7 +231,7 @@
 
                 <!-- Native builds only. In a browser the app is served by the
                      same host it talks to, so the URL is neither editable nor
-                     interesting (owner, 2026-08-17); in the Android/iOS shell
+                     interesting (owner, 2026-08-17); in the Android shell
                      it's the only way to point at your server. -->
                 <q-item v-if="isNative">
                     <q-item-section>

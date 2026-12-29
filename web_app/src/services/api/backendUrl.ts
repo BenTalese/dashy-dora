@@ -8,9 +8,8 @@
 //     the env-baked `VITE_API_BASE_URL` if provided, else
 //     `${protocol}//${hostname}:5170/api` (`quasar dev` on 5174 beside the
 //     API on 5170). QA2-21.
-//   - Capacitor native (Android APK / iOS): the app is served from
-//     `capacitor://localhost` (Android WebView remaps to `https://localhost`),
-//     so it CANNOT infer a backend from `window.location`. The user picks
+//   - Capacitor native (Android APK): the app is served from
+//     `https://localhost`, so it CANNOT infer a backend from `window.location`. The user picks
 //     their instance URL on first launch — we persist it via
 //     `@capacitor/preferences` and prepend it to every API request.
 //
@@ -51,9 +50,8 @@ function envDefault(): string {
     const env = import.meta.env.VITE_API_BASE_URL;
     if (env && env.length > 0) return env.replace(/\/+$/, '');
     if (isNativePlatform()) {
-        // Capacitor serves the SPA from https://localhost (Android) or
-        // capacitor://localhost (iOS) — neither is a real backend, so
-        // there is no honest default. Force the runtime-override path.
+        // Capacitor serves the SPA from https://localhost, which isn't a real
+        // backend, so there is no honest default. Force the runtime-override path.
         return '';
     }
     if (typeof window !== 'undefined' && window.location) {

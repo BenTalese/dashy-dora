@@ -102,7 +102,5 @@ at P8-10 time. See `web_app/src-capacitor/android/app/src/main/res/mipmap-*/`.
 ## Not in scope for P8-10
 
 - Actual submission (needs a Google Play Console account, $25 one-off).
-- iOS App Store listing — the iOS platform is scaffolded but has never
-  been built. Draft copy above is platform-neutral and reusable.
 - Localised store listings — English (Australia) only until there's
   interest.

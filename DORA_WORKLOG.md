@@ -41,6 +41,50 @@ next.
 
 ---
 
+## 2026-12-29 (later ×3): **Mac and iOS builds removed**
+
+**Owner:** "i would never release on apple/mac. remove from the codebase. push and deploy."
+
+- **Gone:** `packaging/build-macos.sh`, the Mac branches in `dora.spec` and `fetch_piper.py`, `src-capacitor/ios/` and
+  `@capacitor/ios`, the iOS origins in the dev CORS defaults, and the Mac/iOS lines in the README, build guide, issue
+  form, store listing and DORA_VERIFY. FU-1003 is now only about signing the Windows installer.
+- **Kept on purpose:** support for people opening Dora in Safari (icons, install hint, audio unlock, keyboard inset).
+  That's a browser, not a release. Dated investigations and the charter keep their old mentions as history.
+- Recorded under "Removed features" in CLAUDE.md. FU-1010 raised: the Android dev origin looks wrong.
+
+**Verified:** pytest unit suite, OCR/recipe/desktop API tests, Vitest, vue-tsc, eslint; the Linux bundle builds from the
+trimmed spec.
+
+**Next up:** FU-1008; release 1.0.4 when asked.
+
+---
+
+## 2026-12-29 (later ×2): **Recipe photo reading in the desktop bundles (FU-1007, unreleased)**
+
+**Owner:** add recipe photo reading to the desktop installers, no release yet.
+
+- `requirements-ocr.txt` is now the one place the engine is pinned: Dockerfile, release workflow and the README's desktop
+  build steps install it. Still not in `requirements.txt` (R-018); a bundle built without it warns and has no photo buttons.
+- `dora.spec` adds RapidOCR's models and config, its lazily loaded main module, and numpy's `_core` modules. The last one
+  was the trap: numpy's C code imports `_core._exceptions` itself, numpy's own hook doesn't name it, and the app started
+  fine and only failed on the first photo.
+- So the release workflow's smoke test now runs `packaging/smoke_photo_reading.py` against each installed app: it creates
+  the first account on the fresh install and has it read a picture.
+- **Size:** the AppImage goes from 107 MB to 203 MB, unpacked 277 to 516 MB. Mostly OpenCV and its video and maths
+  libraries, which it links directly on Linux, so they can't be left out.
+
+**Verified:** built from a clean Python 3.11 venv in an isolated copy. The bundle and the finished AppImage both read the
+picture with no network (own network namespace). Deploy, OCR and desktop tests pass; workflow YAML parses.
+**Not verified:** the Windows installer (no Windows machine; the release run builds and checks it before publishing), macOS,
+and the Dockerfile's changed install line (no Docker access here; next deploy to Altair builds it). The Linux build was on
+this machine, not the runner's Ubuntu 22.04.
+
+**Standards:** R-018 followed (optional engine). No new rule.
+
+**Next up:** FU-1008; release 1.0.4 when asked (a dry run first would try the Windows installer).
+
+---
+
 ## 2026-12-29 (later): **Free text ingredients show their amount once (FU-1009, unreleased)**
 
 **Owner:** stop unlinked ingredients showing "1.6kg 1.6kg whole chicken"; nothing else.

@@ -94,10 +94,9 @@ function probePiperConfigured(): Promise<boolean> {
     return piperConfiguredProbe;
 }
 
-// iOS / WKWebView audio-unlock primer.
+// iOS Safari audio-unlock primer.
 //
-// iOS Safari (and the macOS WKWebView the desktop bundle uses on Mac)
-// enforce a strict user-gesture rule for `HTMLAudioElement.play()`. The
+// iOS Safari enforces a strict user-gesture rule for `HTMLAudioElement.play()`. The
 // gesture-permission "credit" is consumed the first time `play()` is
 // called after user interaction, and it can be REVOKED by an intervening
 // `await` that spans more than ~a few hundred ms. Two flows this bites:

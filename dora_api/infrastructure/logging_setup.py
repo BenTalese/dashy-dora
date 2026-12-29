@@ -61,8 +61,8 @@ def configure_logging(
           data dir so `tail -f data/logs/dapi/dapi.log` just works.
         - desktop build: `platformdirs.user_log_dir(...)`, the OS-standard
           per-user log location (survives reinstall, no root needed). On
-          Linux that's `~/.local/state/dashy-dora/logs`, on macOS
-          `~/Library/Logs/dashy-dora`, on Windows `%LOCALAPPDATA%\\dashy-dora\\logs`.
+          Linux that's `~/.local/state/dashy-dora/logs`, on Windows
+          `%LOCALAPPDATA%\\dashy-dora\\logs`.
         The split is intentional (FU-509): OS convention on packaged
         distributions, developer convenience on unpackaged runs. Both are
         correct for their runtime; this function doesn't care which.

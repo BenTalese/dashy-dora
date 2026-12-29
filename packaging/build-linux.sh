@@ -6,7 +6,7 @@
 # into a single `.AppImage` file.
 #
 # Prerequisites:
-#   - Python 3.11 + a venv with `pip install -r requirements.txt`
+#   - Python 3.11 + a venv with `pip install -r requirements.txt -r requirements-ocr.txt`
 #   - Node + npm
 #
 # Flags:

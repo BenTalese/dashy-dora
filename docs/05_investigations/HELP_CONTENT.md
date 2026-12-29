@@ -961,7 +961,7 @@ Add to `APP_OVERVIEW`: *"New accounts start with a short story and a one-minute 
 
 ##### The phone app: choosing your Dora
 - **Group:** Dora itself
-- **What it does:** The Android/iOS app asks for your server's address once; it adds `/api` for you and checks it answers before saving. Change it later in Settings → About, or from the error screen if the saved address stops answering.
+- **What it does:** The Android app asks for your server's address once; it adds `/api` for you and checks it answers before saving. Change it later in Settings → About, or from the error screen if the saved address stops answering.
 - **Related:** Install as an app (chunk 17). **Chip:** none. **Source:** `BackendSetupPage.vue`, `SplashScreen.vue:47–58`, `backendUrl.ts`.
 
 #### B3. DoraBot corpus delta

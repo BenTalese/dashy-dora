@@ -26,7 +26,7 @@ This directory is intentionally (almost) empty — it just holds this note.
 Synthesis also needs the `piper` binary. Shipped artifacts include it
 automatically (Docker installs `piper-tts`; the desktop bundle ships
 `piper`/`piper.exe`). For a bare source / pip run, install it yourself —
-`pip install piper-tts` on Linux/macOS, or download the binary from
+`pip install piper-tts` on Linux, or download the binary from
 <https://github.com/rhasspy/piper/releases> and point `DORA_PIPER_BIN` at it.
 Without Piper the `/api/tts` endpoint returns 503 and the app falls back to the
 browser's built-in speech voice, so nothing breaks.

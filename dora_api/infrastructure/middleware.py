@@ -240,7 +240,7 @@ _DEFAULT_CSP = "; ".join([
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     # No `media-src` meant `default-src 'self'` governed audio, which blocked
-    # `audioUnlock.ts`'s silent `data:` WAV — the iOS/WKWebView autoplay primer
+    # `audioUnlock.ts`'s silent `data:` WAV — the iOS Safari autoplay primer
     # speech output relies on — on every load (FU-853 / finalisation 04-R2).
     # `blob:` is Piper's synthesised clip; the timer chime is WebAudio.
     "media-src 'self' blob: data:",

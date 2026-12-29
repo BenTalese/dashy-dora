@@ -84,7 +84,7 @@ python-dotenv==1.2.2
 # has no Windows wheel (and Dora ships as a Windows desktop app), so a pin
 # would break `pip install -r requirements.txt` there. To enable the neural
 # voice:
-#   - Linux / macOS: `pip install piper-tts` (puts `piper` on PATH), or
+#   - Linux: `pip install piper-tts` (puts `piper` on PATH), or
 #   - Windows / any: download the standalone Piper binary from
 #     https://github.com/rhasspy/piper/releases and point DORA_PIPER_BIN at it.
 # See dora_api/features/tts/voices/README.md for the voice models.
