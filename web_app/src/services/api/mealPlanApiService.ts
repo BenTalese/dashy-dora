@@ -85,9 +85,9 @@ export default class MealPlanApiService {
     /** Aggregated ingredient demand for an unsaved recipe selection (C-2.J,
      *  sequential builder). Same scaling math as the saved-plan endpoint. */
     previewIngredientsAsync = async (
-        recipes: { recipe_id: string; servings: number }[],
+        recipes: { recipe_id: string; servings: number; cook_key: string | null }[],
     ): Promise<MealPlanIngredients> =>
-        await this.httpClient.post<MealPlanIngredients, { recipes: { recipe_id: string; servings: number }[] }>(
+        await this.httpClient.post<MealPlanIngredients, { recipes: typeof recipes }>(
             '/meal-plans/preview-ingredients', { recipes },
         );
 

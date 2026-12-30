@@ -23,6 +23,15 @@
             <q-item-section class="cook-section__title">Ingredients</q-item-section>
         </template>
         <div class="q-pt-sm">
+            <div v-if="anchorLabel" class="scale-note" role="status">
+                <span class="scale-note__text">Scaled to {{ anchorLabel }}</span>
+                <BaseButton
+                    variant="ghost"
+                    class="scale-note__reset"
+                    label="Reset"
+                    @click="scaleAnchor = null"
+                />
+            </div>
             <q-card
                 v-for="group in ingredientGroups"
                 :key="group.key"
@@ -47,7 +56,17 @@
                     >
                         <q-item-section>
                             <div class="row items-center q-gutter-xs no-wrap">
-                                <span class="text-caption dora-text-muted ingredient-quantity">
+                                <button
+                                    v-if="row.ingredient.quantity"
+                                    type="button"
+                                    class="text-caption dora-text-muted ingredient-quantity ingredient-quantity--tap"
+                                    :aria-label="`${displayQuantity(row.ingredient)} ${nameOf(row.ingredient)}, change to scale the recipe`"
+                                    @click="openScale(row.ingredient)"
+                                >
+                                    <span class="ingredient-quantity__value">{{ displayQuantity(row.ingredient) }}</span>
+                                    <BaseTooltip>Change to scale the recipe</BaseTooltip>
+                                </button>
+                                <span v-else class="text-caption dora-text-muted ingredient-quantity">
                                     {{ displayQuantity(row.ingredient) }}
                                 </span>
                                 <!-- IMPL_PLAN_RECIPE_IMPORTER §Chunk 4:
@@ -204,9 +223,19 @@
             <BaseButton variant="ghost" label="Close" v-close-popup />
         </template>
     </BaseDialog>
+
+    <CookScaleDialog
+        v-model="scaleDialogOpen"
+        :name="scaleFor ? nameOf(scaleFor) : ''"
+        :unit="scaleFor?.unit ?? null"
+        :current="scaleFor ? currentAmount(scaleFor) : null"
+        @scale="applyScale"
+    />
 </template>
 
 <script lang="ts">
+    import type { RecipeIngredient } from 'src/models/recipe';
+
     // ── B8 — temporary, cook-session-only substitutions ─────────────────
     // Picking a substitute here applies ONLY to this cook: it never edits the
     // saved recipe. It changes what gets decremented / added-to-list on finish.
@@ -221,6 +250,17 @@
          *  neither. */
         hint: string | null;
     };
+
+    /** What this ingredient is called for this cook: the substitute when one
+     *  is swapped in, because that is what's going in the bowl. */
+    export function cookIngredientName(
+        ingredient: RecipeIngredient, swaps: Map<string, SessionSwap>,
+    ): string {
+        const swap = ingredient.stock_item_id !== null ? swaps.get(ingredient.stock_item_id) : undefined;
+        return swap?.substituteName
+            ?? ingredient.label ?? ingredient.stock_item_name ?? ingredient.raw_text_name
+            ?? 'an unnamed ingredient';
+    }
 </script>
 
 <script lang="ts" setup>
@@ -230,7 +270,8 @@
     import BaseButton from 'src/components/BaseButton.vue';
     import BaseDialog from 'src/components/BaseDialog.vue';
     import BaseTooltip from 'src/components/BaseTooltip.vue';
-    import { cookQuantityLabel } from 'src/composables/useCookSteps';
+    import CookScaleDialog from 'src/components/recipes/CookScaleDialog.vue';
+    import { cookQuantityLabel, type CookScale, type ScaleAnchor } from 'src/helpers/cookScale';
     import { formatSubstituteRatio } from 'src/helpers/substituteRatio';
     import type { Recipe } from 'src/models/recipe';
     import type { StockItem } from 'src/models/stockItem';
@@ -242,24 +283,48 @@
 
     const props = defineProps<{
         recipe: Recipe;
-        /** Session headcount the quantities are rescaled to. */
-        cookingFor: number;
+        /** What this cook multiplies the recipe by. */
+        scale: CookScale;
         /** The current step's ingredients (`useCookSteps`). */
         highlightedIngredientIds: Set<string>;
     }>();
 
     const sessionSwaps = defineModel<Map<string, SessionSwap>>('swaps', { required: true });
+    const scaleAnchor = defineModel<ScaleAnchor | null>('scaleAnchor', { required: true });
 
     const locationStore = useLocationStore();
     const stockItemStore = useStockItemStore();
     const stockItemApi = new StockItemApiService();
 
-    function displayQuantity(ingredient: Recipe['ingredients'][number]): string {
-        return cookQuantityLabel(
-            ingredient.quantity, ingredient.unit, props.recipe.servings ?? null, props.cookingFor,
-            ingredient.quantity_max,
-        );
+    function displayQuantity(ingredient: RecipeIngredient): string {
+        return cookQuantityLabel(ingredient, props.scale);
     }
+    function nameOf(ingredient: RecipeIngredient): string {
+        return cookIngredientName(ingredient, sessionSwaps.value);
+    }
+
+    const scaleDialogOpen = ref(false);
+    const scaleFor = ref<RecipeIngredient | null>(null);
+
+    /** The scaled amount as a plain number, for the dialog to open on. */
+    function currentAmount(ingredient: RecipeIngredient): number | null {
+        if (ingredient.quantity === null) return null;
+        return Number((ingredient.quantity * props.scale.factor).toFixed(2));
+    }
+    function openScale(ingredient: RecipeIngredient) {
+        scaleFor.value = ingredient;
+        scaleDialogOpen.value = true;
+    }
+    function applyScale(amount: number) {
+        if (!scaleFor.value) return;
+        scaleAnchor.value = { ingredientId: scaleFor.value.recipe_ingredient_id, amount };
+    }
+
+    const anchorLabel = computed<string | null>(() => {
+        const id = props.scale.anchor?.ingredientId;
+        const ingredient = props.recipe.ingredients.find((i) => i.recipe_ingredient_id === id);
+        return ingredient ? `${displayQuantity(ingredient)} ${nameOf(ingredient)}` : null;
+    });
 
     // Resolve location_id → breadcrumb names using the locations tree.
     // The page warms the location store on mount so cook mode keeps working
@@ -412,9 +477,9 @@
         sessionSwaps.value = next;
     }
 
-    /** The page's keyboard shortcuts stand down while the picker is open —
-     *  the dialog owns Escape and the arrows then (04-R7). */
-    const pickerOpen = computed(() => swapPickerOpen.value);
+    /** The page's keyboard shortcuts stand down while either dialog is open:
+     *  it owns Escape and the arrows then (04-R7). */
+    const pickerOpen = computed(() => swapPickerOpen.value || scaleDialogOpen.value);
     defineExpose({ pickerOpen });
 </script>
 
@@ -423,6 +488,50 @@
 
     .ingredient-quantity {
         min-width: 64px;
+    }
+    .ingredient-quantity--tap {
+        padding: 0;
+        border: 0;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        font-family: inherit;
+        text-align: left;
+        cursor: pointer;
+    }
+    .ingredient-quantity__value {
+        text-decoration: underline dotted;
+        text-underline-offset: 3px;
+    }
+    .ingredient-quantity--tap:hover {
+        color: var(--text-primary);
+    }
+    .ingredient-quantity--tap:focus-visible {
+        outline: 2px solid var(--brand-primary);
+        outline-offset: 2px;
+    }
+    @media (pointer: coarse) {
+        .ingredient-quantity--tap {
+            min-height: 44px;
+        }
+    }
+    .scale-note {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        margin-bottom: var(--space-2);
+        padding: var(--space-1) var(--space-3);
+        border-radius: var(--radius-md);
+        background: var(--surface-sunken);
+        color: var(--text-primary);
+    }
+    .scale-note__text {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+    .scale-note__reset {
+        flex: 0 0 auto;
+        min-height: 44px;
     }
     .ingredient-name {
         font-weight: 500;

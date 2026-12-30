@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from dora_api.features.meal_plans.get_meal_plan_ingredients import (
-    aggregate_meal_plan_ingredients)
+    RecipeDemand, aggregate_meal_plan_ingredients, demand_by_recipe)
 
 
 def _stock_item(name):
@@ -58,9 +58,16 @@ def _recipe(name, ingredients, *, servings=1):
     )
 
 
-def _aggregate(recipes, demand):
+def _aggregate(recipes, servings_by_id):
+    """One planned meal per recipe, at the given servings."""
+    return _aggregate_meals(
+        recipes, [(recipe_id, servings, None) for recipe_id, servings in servings_by_id.items()],
+    )
+
+
+def _aggregate_meals(recipes, meals):
     repo = _FakeRepository({r.id: r for r in recipes})
-    return aggregate_meal_plan_ingredients(repo, demand)
+    return aggregate_meal_plan_ingredients(repo, demand_by_recipe(meals))
 
 
 # ── is_optional — "required wins" across the whole week ────────────────────
@@ -148,6 +155,45 @@ def test__quantities_still_scale_by_servings():
     result = _aggregate([recipe], {recipe.id: 6})
 
     assert result.items[0].total_quantity == 300.0
+
+
+# ── no servings on the recipe — whole, once per cook ──────────────────────
+
+
+def test__no_servings__planned_for_four__asks_for_the_recipe_once():
+    flour = _stock_item("flour")
+    recipe = _recipe("cake", [_ingredient(flour, quantity=250.0)], servings=None)
+
+    assert _aggregate([recipe], {recipe.id: 4}).items[0].total_quantity == 250.0
+
+
+def test__no_servings__two_meals__asks_for_it_twice():
+    flour = _stock_item("flour")
+    recipe = _recipe("cake", [_ingredient(flour, quantity=250.0)], servings=None)
+
+    result = _aggregate_meals([recipe], [(recipe.id, 4, None), (recipe.id, 4, None)])
+
+    assert result.items[0].total_quantity == 500.0
+
+
+def test__no_servings__linked_batch__is_one_cook():
+    flour = _stock_item("flour")
+    recipe = _recipe("cake", [_ingredient(flour, quantity=250.0)], servings=None)
+
+    result = _aggregate_meals([recipe], [
+        (recipe.id, 2, "batch"), (recipe.id, 2, "batch"), (recipe.id, 2, None),
+    ])
+
+    assert result.items[0].total_quantity == 500.0
+
+
+def test__demand_by_recipe__sums_servings_and_counts_cooks():
+    a, b = uuid4(), uuid4()
+
+    assert demand_by_recipe([(a, 2, "x"), (a, 3, "x"), (a, 1, "y"), (a, 1, None), (b, 4, None)]) == {
+        a: RecipeDemand(servings=7, cooks=3),
+        b: RecipeDemand(servings=4, cooks=1),
+    }
 
 
 # ── units — converted into the first row's unit, never added raw ──────────

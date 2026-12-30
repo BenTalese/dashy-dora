@@ -162,7 +162,9 @@
                      install-wide household headcount and is nudged by one or
                      two from there, and a keyboard opening over the hob is
                      the thing a cook least wants. -->
+                <!-- No servings on the recipe, nothing to rescale from. -->
                 <NumberStepper
+                    v-if="recipe.servings"
                     v-model="cookingFor"
                     variant="pill"
                     :min="1"
@@ -358,7 +360,8 @@
                 ref="ingredientsPanel"
                 v-model:swaps="sessionSwaps"
                 :recipe="recipe"
-                :cooking-for="cookingFor"
+                v-model:scale-anchor="scaleAnchor"
+                :scale="cookScale"
                 :highlighted-ingredient-ids="highlightedIngredientIds"
             />
 
@@ -506,13 +509,14 @@
     import CookStepProgress from 'src/components/recipes/CookStepProgress.vue';
     import CookImageView from 'src/components/recipes/CookImageView.vue';
     import CookNavRow from 'src/components/recipes/CookNavRow.vue';
-    import CookIngredientsPanel, { type SessionSwap } from 'src/components/recipes/CookIngredientsPanel.vue';
+    import CookIngredientsPanel, { cookIngredientName, type SessionSwap } from 'src/components/recipes/CookIngredientsPanel.vue';
     import CookFinishDialog from 'src/components/recipes/CookFinishDialog.vue';
     import { formatTimer, useCookTimer } from 'src/composables/useCookTimer';
-    import { cookQuantityLabel, useCookSteps } from 'src/composables/useCookSteps';
+    import { useCookSteps } from 'src/composables/useCookSteps';
     import { SOUS_CHEF_COMMANDS, useCookVoice } from 'src/composables/useCookVoice';
     import CookNotesSection from 'src/components/recipes/CookNotesSection.vue';
     import { useQuasar } from 'quasar';
+    import { cookQuantityLabel, resolveCookScale, type ScaleAnchor } from 'src/helpers/cookScale';
     import { useCookingPolicy } from 'src/composables/useCookingPolicy';
     import { useWakeLock } from 'src/composables/useWakeLock';
     import type { Recipe } from 'src/models/recipe';
@@ -598,6 +602,12 @@
             cookingFor.value = next.servings;
         }
     }, { immediate: true });
+
+    // One ingredient's amount, fixed for this cook. Session-only like the
+    // headcount, and dropped when the cook goes back to scaling by headcount.
+    const scaleAnchor = ref<ScaleAnchor | null>(null);
+    const cookScale = computed(() => resolveCookScale(recipe.value, cookingFor.value, scaleAnchor.value));
+    watch(cookingFor, () => { scaleAnchor.value = null; });
 
     /** Below the phone breakpoint the voice controls go icon-only; above it
      *  Sous Chef gets its label back (owner feedback 2026-08-28: *"I prefer the
@@ -761,17 +771,8 @@
         void router.push(id ? `/cookbook/${id}` : '/cookbook');
     }
 
-    /** The name to *say* for an ingredient: the substitute when one is swapped
-     *  in for this cook, because that is what's going in the bowl. */
-    function spokenIngredientName(ingredient: Recipe['ingredients'][number]): string {
-        const stockItemId = ingredient.stock_item_id;
-        const swap = stockItemId !== null ? sessionSwaps.value.get(stockItemId) : undefined;
-        if (swap) return swap.substituteName;
-        return ingredient.label ?? ingredient.stock_item_name ?? ingredient.raw_text_name ?? 'an unnamed ingredient';
-    }
-
     /** "Ingredients" — the current step's ingredients, quantities scaled
-     *  to the headcount exactly as the panel shows them. */
+     *  exactly as the panel shows them. */
     function stepIngredientsAnswer(): string {
         const recipeIngredients = recipe.value?.ingredients ?? [];
         if (recipeIngredients.length === 0) {
@@ -783,10 +784,8 @@
             return 'No ingredients are linked to this step.';
         }
         const parts = rows.map((ing) => {
-            const quantity = cookQuantityLabel(
-                ing.quantity, ing.unit, recipe.value?.servings ?? null, cookingFor.value, ing.quantity_max,
-            );
-            const name = spokenIngredientName(ing);
+            const quantity = cookQuantityLabel(ing, cookScale.value);
+            const name = cookIngredientName(ing, sessionSwaps.value);
             const optional = ing.is_optional ? ', optional' : '';
             return quantity ? `${quantity} ${name}${optional}` : `${name}${optional}`;
         });
@@ -856,6 +855,7 @@
         currentStepIndex.value = 0;
         resetTimer();
         sessionSwaps.value = new Map();
+        scaleAnchor.value = null;
         rearmFirstStepAnnouncement();
         finishDialogOpen.value = false;
         try {
@@ -883,8 +883,8 @@
 
     // Keyboard through the shared layer (finalisation 04-R7): the raw
     // `window` listener kept stepping the recipe underneath the finish
-    // dialog and the swap picker, and the keys never reached the `?`
-    // cheatsheet. Blocked while either overlay is open — the overlay owns
+    // dialog and the panel's dialogs, and the keys never reached the `?`
+    // cheatsheet. Blocked while any overlay is open — the overlay owns
     // Escape and the arrows then.
     const overlayOpen = () => finishDialogOpen.value || (ingredientsPanel.value?.pickerOpen ?? false);
     useShortcut([

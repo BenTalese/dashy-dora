@@ -737,7 +737,9 @@
         previewLoading.value = true;
         try {
             const payload = await api.previewIngredientsAsync(
-                proposed.value.map((e) => ({ recipe_id: e.recipe_id, servings: e.servings })),
+                proposed.value.map((e) => ({
+                    recipe_id: e.recipe_id, servings: e.servings, cook_key: validCookKey(e),
+                })),
             );
             if (req !== previewSeq) return;
             previewIngredients.value = payload.items;
@@ -761,10 +763,10 @@
             if (req === previewSeq) previewLoading.value = false;
         }
     }
-    // Recompute the buy list whenever the reviewed set changes (recipe or
-    // servings), but only while the review step is visible.
+    // Recompute the buy list whenever the reviewed set changes (recipe,
+    // servings or batch), but only while the review step is visible.
     watch(
-        () => proposed.value.map((e) => `${e.recipe_id}:${e.servings}`).join(','),
+        () => proposed.value.map((e) => `${e.recipe_id}:${e.servings}:${validCookKey(e) ?? ''}`).join(','),
         () => { if (step.value === 2) void refreshPreview(); },
     );
 

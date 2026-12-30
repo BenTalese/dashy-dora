@@ -1,6 +1,6 @@
 import logging
 from dataclasses import dataclass
-from typing import List
+from typing import Iterable, List
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -98,15 +98,46 @@ def _in_unit(quantity: float, unit: str | None, target: str | None):
     return _INCOMPATIBLE if converted is None else converted
 
 
+@dataclass(frozen=True, slots=True)
+class RecipeDemand:
+    """What a set of planned meals asks of one recipe. `cooks` is how many times
+    it gets made: once per meal, and once for a whole linked batch."""
+    servings: int
+    cooks: int
+
+
+def demand_by_recipe(
+    meals: Iterable[tuple[UUID, int, object | None]],
+) -> dict[UUID, RecipeDemand]:
+    """Sum `(recipe_id, servings, batch key or None)` meals per recipe."""
+    servings: dict[UUID, int] = {}
+    standalone: dict[UUID, int] = {}
+    batches: dict[UUID, set] = {}
+    for recipe_id, meal_servings, batch in meals:
+        servings[recipe_id] = servings.get(recipe_id, 0) + meal_servings
+        if batch is None:
+            standalone[recipe_id] = standalone.get(recipe_id, 0) + 1
+        else:
+            batches.setdefault(recipe_id, set()).add(batch)
+    return {
+        recipe_id: RecipeDemand(
+            servings = total,
+            cooks = standalone.get(recipe_id, 0) + len(batches.get(recipe_id, ())),
+        )
+        for recipe_id, total in servings.items()
+    }
+
+
 def aggregate_meal_plan_ingredients(
-    repository, recipe_id_to_servings: dict[UUID, int],
+    repository, demand: dict[UUID, RecipeDemand],
 ) -> MealPlanIngredientsDto:
-    """Aggregate a {recipe_id: total_servings} demand into per-stock-item
-    quantities, scaling each recipe's ingredient amounts by
-    `servings / recipe.servings`. The single source of this scaling math (F34,
-    R-003) — used by both the saved-plan ingredients endpoint and the
-    sequential-builder preview."""
-    if not recipe_id_to_servings:
+    """Aggregate per-recipe demand into per-stock-item quantities, scaling each
+    recipe's ingredient amounts by `servings / recipe.servings`. A recipe that
+    doesn't say how many it serves has nothing to scale by, so it counts whole,
+    once per cook. The single source of this scaling math (F34, R-003) — used by
+    both the saved-plan ingredients endpoint and the sequential-builder
+    preview."""
+    if not demand:
         return MealPlanIngredientsDto(items=[], unlinked=[])
 
     aggregated: dict[UUID, dict] = {}
@@ -117,14 +148,13 @@ def aggregate_meal_plan_ingredients(
         .get(Recipe)
         .include(Recipe.Fields.INGREDIENTS)
             .then_include(RecipeIngredient.Fields.STOCK_ITEM)
-        .all(EntityField(Recipe, "id").in_(list(recipe_id_to_servings)))
+        .all(EntityField(Recipe, "id").in_(list(demand)))
     }
-    for recipe_id, servings in recipe_id_to_servings.items():
+    for recipe_id, wanted in demand.items():
         recipe = recipes_by_id.get(recipe_id)
         if not recipe:
             continue
-        recipe_servings = recipe.servings or 1
-        scale = servings / recipe_servings if recipe_servings else 1
+        scale = wanted.servings / recipe.servings if recipe.servings else wanted.cooks
         for ingredient in recipe.ingredients or []:
             # An *unlinked* ingredient (paste-imported, never matched to a
             # pantry item — IMPL_PLAN_RECIPE_IMPORTER §Chunk 4) has no stock
@@ -279,19 +309,17 @@ class GetMealPlanIngredientsHandler:
         if not _Plan:
             return None
 
-        _RecipeIdToServings: dict[UUID, int] = {}
-        for _Entry in _Plan.entries or []:
-            if _Entry.consumed_at is not None:
-                # Past entries already reduced the pool — they don't
-                # contribute to the forward-looking shopping list.
-                continue
-            _RecipeIdToServings[_Entry._recipe_id] = (
-                _RecipeIdToServings.get(_Entry._recipe_id, 0) + _Entry.servings
-            )
+        # Past entries already reduced the pool — they don't contribute to the
+        # forward-looking shopping list.
+        _Demand = demand_by_recipe(
+            (_Entry._recipe_id, _Entry.servings, _Entry.cook_batch_id)
+            for _Entry in _Plan.entries or []
+            if _Entry.consumed_at is None
+        )
 
         return summarise_demand(
             self.repository,
-            aggregate_meal_plan_ingredients(self.repository, _RecipeIdToServings),
+            aggregate_meal_plan_ingredients(self.repository, _Demand),
         )
 
 
@@ -314,6 +342,8 @@ class PreviewRecipeInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     recipe_id: UUID
     servings: int = Field(default=1, ge=1)
+    # Same token as a saved entry's: meals sharing one are a single cook.
+    cook_key: str | None = Field(default=None, max_length=64)
 
 
 class PreviewIngredientsRequest(BaseModel):
@@ -326,12 +356,12 @@ class PreviewIngredientsHandler:
         self.repository = repository
 
     def handle(self, request: PreviewIngredientsRequest) -> MealPlanIngredientsDto:
-        recipe_id_to_servings: dict[UUID, int] = {}
-        for r in request.recipes:
-            recipe_id_to_servings[r.recipe_id] = recipe_id_to_servings.get(r.recipe_id, 0) + r.servings
+        demand = demand_by_recipe(
+            (r.recipe_id, r.servings, r.cook_key) for r in request.recipes
+        )
         return summarise_demand(
             self.repository,
-            aggregate_meal_plan_ingredients(self.repository, recipe_id_to_servings),
+            aggregate_meal_plan_ingredients(self.repository, demand),
         )
 
 

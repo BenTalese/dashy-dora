@@ -7,8 +7,6 @@
  */
 import { computed, type Ref } from 'vue';
 
-import { formatQuantityRange } from 'src/helpers/formatQuantity';
-import { scaleQuantity } from 'src/helpers/scaleQuantity';
 import { stripLeadingOrdinal } from 'src/helpers/stepOrdinal';
 import type { Recipe, RecipeIngredient } from 'src/models/recipe';
 
@@ -172,27 +170,6 @@ export function sniffTimerMinutes(stepText: string): number | null {
     const hourMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h\b)/);
     if (hourMatch) return parseFloat(hourMatch[1]!) * 60;
     return null;
-}
-
-/** Format a recipe ingredient's quantity for display, rescaled to the
- *  current headcount and routed through `formatQuantity` for unit
- *  spacing. The two helpers are deliberately separate — `scaleQuantity`
- *  owns the rounding (DEC-4), `formatQuantity` owns the spacing (DEC-3).
- *  Returns an empty string when both quantity and unit are null. Shared by
- *  the ingredients panel and the spoken "Ingredients" answer, so both say
- *  the same amount. */
-export function cookQuantityLabel(
-    quantity: number | null | undefined,
-    unit: string | null | undefined,
-    baseServings: number | null,
-    cookingFor: number,
-    /** High end of a range; both ends scale, and a range whose ends round to
-     *  the same amount reads as that one amount. */
-    quantityMax?: number | null,
-): string {
-    const scaled = scaleQuantity(quantity, baseServings, cookingFor, unit);
-    const scaledMax = scaleQuantity(quantityMax, baseServings, cookingFor, unit);
-    return formatQuantityRange(scaled, scaledMax, unit);
 }
 
 export function useCookSteps(recipe: Ref<Recipe | null>, currentStepIndex: Ref<number>) {

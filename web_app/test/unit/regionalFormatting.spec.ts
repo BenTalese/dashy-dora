@@ -148,12 +148,12 @@ describe('quantities use the household decimal mark (FU-969 (2))', () => {
             expect(formatQuantity(1.5, 'kg')).toBe('1,5kg');
             expect(formatQuantity(31.333333333333332, 'tbsp')).toBe('31,33 tbsp');
             expect(formatQuantity(1500, 'g')).toBe('1500g');
-            expect(scaleQuantity(1, 2, 15.2, 'kg')).toBe('7,6');
+            expect(scaleQuantity(1, 7.6, 'kg')).toBe('7,6');
         });
         withLocale('en-AU', () => {
             expect(formatQuantity(1.5, 'kg')).toBe('1.5kg');
             expect(formatQuantity(1500, 'g')).toBe('1500g');
-            expect(scaleQuantity(1, 2, 15.2, 'kg')).toBe('7.6');
+            expect(scaleQuantity(1, 7.6, 'kg')).toBe('7.6');
         });
     });
 });

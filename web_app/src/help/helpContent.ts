@@ -427,6 +427,14 @@ export const HELP_TOPICS: HelpTopic[] = [
                 title: 'Cooking for a different number',
                 summary: 'The Cooking for pill rescales every quantity for this cook only: whole numbers for things you count, kitchen fractions for the rest.',
                 setting: COOKING,
+                note: 'It needs the recipe to say how many it serves.',
+            },
+            {
+                slug: 'scale-by-ingredient',
+                title: 'Scale by one ingredient',
+                summary: 'In cook mode, tap an ingredient’s amount and type what you are using. Every other amount keeps the ratio, for this cook only.',
+                how: 'Reset above the ingredients, or change Cooking for, to go back.',
+                note: 'Amounts, times and tin sizes written into the steps stay as they are.',
             },
             {
                 slug: 'sous-chef',

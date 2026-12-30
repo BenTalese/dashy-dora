@@ -29,12 +29,6 @@ long session summary. Distinct from the other logs:
 ## Entry template
 
 ```
-## [OPEN] FU-1010 - Android app may be refused by a dev backend
-- **Raised:** 2026-12-29 (removing the iOS origins)
-- **Type:** finding
-- **What:** the dev CORS defaults in `configuration_manager.py` list `http://localhost` for the Android app, but `capacitor.config.json` sets `androidScheme: https`, so its origin should be `https://localhost`. Read from the config, not tried on a device. Installs that set `DORA_CORS_ORIGINS` are unaffected by the default.
-- **Recommended resolution:** next time the Android app is run against a dev backend
-
 ## [OPEN] FU-NNN — short title
 - **Raised:** YYYY-MM-DD (prompt id / task)
 - **Type:** follow-up | deferred job | leftover | finding
@@ -57,6 +51,12 @@ long session summary. Distinct from the other logs:
 ---
 
 # Open
+
+## [OPEN] FU-1010 - Android app may be refused by a dev backend
+- **Raised:** 2026-12-29 (removing the iOS origins)
+- **Type:** finding
+- **What:** the dev CORS defaults in `configuration_manager.py` list `http://localhost` for the Android app, but `capacitor.config.json` sets `androidScheme: https`, so its origin should be `https://localhost`. Read from the config, not tried on a device. Installs that set `DORA_CORS_ORIGINS` are unaffected by the default.
+- **Recommended resolution:** next time the Android app is run against a dev backend
 
 ## [OPEN] FU-1008 - "Share to Dora" from a phone app doesn't reach this install
 - **Raised:** 2026-12-29 (social import)

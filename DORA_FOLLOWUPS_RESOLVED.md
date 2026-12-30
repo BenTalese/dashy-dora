@@ -10,6 +10,14 @@ resolutions go at the **top**.
 
 ---
 
+## [RESOLVED] FU-1011 - Planner treats a recipe with no servings as serving 1
+- **Raised:** 2026-12-30 (scale by ingredient)
+- **Type:** finding
+- **What:** `aggregate_meal_plan_ingredients` divides by `recipe.servings or 1`, so a meal planned for 4 asks for four times a recipe that doesn't say how many it serves. Cook mode did the same and now shows the recipe as written, so the two disagree for these recipes. Read in the code, not reproduced in the app.
+- **Why deferred:** outside the cook mode scope, and it needs a rule: servings are summed per recipe before scaling, so "once per planned meal" means carrying the meal count too.
+- **Recommended resolution:** now (owner decision)
+- **State note (2026-12-30):** fixed. Demand carries servings and cooks; no servings means whole, once per cook (a linked batch is one). `build_week` leaves such a meal unpriced, matching a saved week.
+
 ## [RESOLVED] FU-1007 - Desktop installers can't read recipe photos
 - **Raised:** 2026-12-29 (recipe photo import)
 - **Type:** deferred job

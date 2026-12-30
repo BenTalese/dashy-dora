@@ -247,9 +247,10 @@ def cost_per_serving(c: RecipeCandidate) -> Optional[float]:
     figure (owner: *"are linked meal slots accounted for properly when
     calculating cost?"* — they were not).
     """
-    if c.estimated_cost is None:
+    # No stated yield means no per-serving figure, as on a saved week.
+    if c.estimated_cost is None or not c.servings:
         return None
-    return c.estimated_cost / float(max(c.servings or 1, 1))
+    return c.estimated_cost / float(c.servings)
 
 
 def _entry_cost(c: RecipeCandidate, servings: int) -> Optional[float]:

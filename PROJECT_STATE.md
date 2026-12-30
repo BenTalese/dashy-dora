@@ -1,6 +1,6 @@
 ﻿# Dashy Dora — Project State
 
-**Last reviewed: 2026-12-29.**
+**Last reviewed: 2026-12-30.**
 
 This is the single front door: where every phase and workstream is up
 to, and what needs your attention. For *where things stand* this doc
@@ -22,7 +22,7 @@ Status key: ✅ done-clean · ➗ done-with-carve-outs · 🟡 active/in-progres
 
 **Release:** latest is 1.0.3 (2026-11-16); 1.0.2 (2026-11-14) was the first with desktop installers; 1.0.0 was the official first release (2026-11-12). Version, CHANGELOG and tag `v1.0.0` are on `main`; the old unpublished `v2.0.0` tag is gone. Published by the Release workflow.
 
-**What's left:** 1.0.3 is out (2026-11-16) with the Windows installer, Linux AppImage and Docker image: ingredient ranges, most-used units first, a Collections settings page and the phone ingredient-picker fix. The 1.0.2 Windows installer was tested by hand on 11-16 (SmartScreen and the tray icon still need your eyes). Since then, on `main` and unreleased: recipe import from photos and social posts, stock levels set from the recipe page, and free text ingredients showing their amount once. Open FUs: FU-992, FU-996, FU-1002, FU-1003, FU-1008, FU-1010, none blocking.
+**What's left:** 1.0.3 is out (2026-11-16) with the Windows installer, Linux AppImage and Docker image: ingredient ranges, most-used units first, a Collections settings page and the phone ingredient-picker fix. The 1.0.2 Windows installer was tested by hand on 11-16 (SmartScreen and the tray icon still need your eyes). Since then, on `main` and unreleased: recipe import from photos and social posts, stock levels set from the recipe page, free text ingredients showing their amount once, cook mode scaling by one ingredient, and the planner counting a recipe with no servings once per cook. Open FUs: FU-992, FU-996, FU-1002, FU-1003, FU-1008, FU-1010, none blocking.
 
 ---
 
@@ -47,7 +47,7 @@ Status key: ✅ done-clean · ➗ done-with-carve-outs · 🟡 active/in-progres
 | **Meal planner** | ✅ | Every write goes through the one mutation queue. Build my week's budget cap counts real meals, and a swap takes the same slots. | [PROPOSAL_MEAL_PLANS](docs/04_proposals/PROPOSAL_MEAL_PLANS.md) · R-086 |
 | **Settings & admin IA** | ✅ | Three nav groups, env-only config, split backup & restore, "Not stored anywhere" location. Settings → Nutrition takes a current USDA CSV link. | `CHANGELOG [Unreleased]` · R-081 |
 | **Feature flags & opt-ins** | ✅ | `scanning_enabled` hides only; the ingest and stocktake flags are enforced. | `ENGINEERING_STANDARDS` R-081 |
-| **Cook mode / Sous Chef** | ✅ | Timers persist, the page is split, and author-typed step numbers aren't shown twice (display-only, your call). | `RecipeCookMode.vue` |
+| **Cook mode / Sous Chef** | ✅ | Timers persist, the page is split, and author-typed step numbers aren't shown twice (display-only, your call). Amounts scale by headcount or by one ingredient, for that cook only. | `RecipeCookMode.vue` |
 | **Theming & design tokens** | ✅ | Tokens throughout. FYI alerts are info blue. Semantic chips are solid. Dark-theme `--q-dark` follows `--surface-component`. | [board](https://claude.ai/artifact/39cAkaYr2TXUpEgxeAum25) |
 | **Zero-Input Pantry / inference** | ✅ | Recipes, lists and the planner, each behind its own off-by-default opt-in. | [PROPOSAL](docs/04_proposals/PROPOSAL_ZERO_INPUT_PANTRY.md) |
 | **Products-as-overlay** | ✅ | Phases 0–E code-complete; the Phase-F tail is superseded by the products program. Single head `c6f9d3b8e4a1`. | [RUNBOOK](docs/04_proposals/PRODUCTS_OVERLAY_RUNBOOK.md) |

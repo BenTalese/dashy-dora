@@ -41,6 +41,44 @@ next.
 
 ---
 
+## 2026-12-30 (later): **Planner counts a no-servings recipe once per cook (FU-1011, unreleased)**
+
+**Owner:** "fix the planner, push changes to github and altair."
+
+- `demand_by_recipe` turns planned meals into servings plus cooks. A recipe with no servings counts whole per cook; a linked
+  batch is one cook. The saved plan and the builder's preview share it, and the preview now sends each meal's `cook_key`.
+- `build_week.cost_per_serving` returns None with no servings (it charged the whole pot per serving), so those meals sit
+  outside the budget cap, as unpriced ones already did.
+
+**Verified:** full unit and API suites, Vitest, vue-tsc, eslint. Not walked in the running planner.
+**Standards:** R-003 checked; no new rule.
+
+**Next up:** release 1.0.4 when asked.
+
+---
+
+## 2026-12-30: **Scale a recipe by one ingredient in cook mode (unreleased)**
+
+**Owner:** "able to scale ingredients in a recipe freely, outside of what you can do with the servings change", e.g. 600ml
+cream to 500ml. Chose cook mode only, nothing saved, with the rounding and no-servings fixes.
+
+- **One factor, two ways to set it.** `helpers/cookScale.ts` resolves it from the headcount or from one ingredient's typed
+  amount, which wins until Reset or a Cooking for change. `scaleQuantity` now takes the factor. The panel and Sous Chef's
+  "Ingredients" answer share `cookQuantityLabel`.
+- **Rounding.** By ingredient, counts keep their part (3 eggs at 5/6 is 2½); by headcount they still go to whole numbers
+  (DEC-4). g/ml whole from 10 up once scaled, kg/L two decimals, and nothing present reads as "0".
+- **No servings** now means 1x and no Cooking for pill. It was read as "serves 1" and multiplied by the headcount.
+- Not scaled: amounts, times and tin sizes written in the steps. The help entry says so.
+- FU-1011 raised for the planner (fixed in the entry above). FU-1010 moved out of the ledger's template block.
+
+**Verified:** 969 Vitest, vue-tsc, eslint, help corpus test. Driven on the scratch instance at 1200px, 360px and a Pixel 5
+profile: scale, zero refused, Esc, Cooking for, Reset, no-servings recipe, saved recipe unchanged, no console errors.
+**Standards:** R-001/R-003/D-004/D-008/D-025 checked; no new rule.
+
+**Next up:** release 1.0.4 when asked.
+
+---
+
 ## 2026-12-29 (later ×3): **Mac and iOS builds removed**
 
 **Owner:** "i would never release on apple/mac. remove from the codebase. push and deploy."

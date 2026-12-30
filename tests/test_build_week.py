@@ -313,8 +313,8 @@ def test__cost_per_serving__divides_the_pot_by_the_recipe_yield():
     assert cost_per_serving(_cand("a", cost=12.0, servings=4)) == 3.0
     # An unpriced recipe stays unpriced rather than becoming a zero.
     assert cost_per_serving(_cand("b", cost=None)) is None
-    # A recipe with no stated yield is one serving, not a divide-by-zero.
-    assert cost_per_serving(_cand("c", cost=7.0, servings=None)) == 7.0
+    # No stated yield can't be divided up, so it is unpriced as on a saved week.
+    assert cost_per_serving(_cand("c", cost=7.0, servings=None)) is None
 
 
 def test__entry_cost__is_priced_at_the_planned_servings():

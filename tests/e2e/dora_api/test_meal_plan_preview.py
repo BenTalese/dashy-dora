@@ -1,5 +1,9 @@
 """Meal Plans C-2.J — preview ingredients for an unsaved selection."""
+from uuid import uuid4
+
 import requests
+
+from tests.factories import make_stock_item
 
 MEAL_PLANS = "http://localhost:5170/api/meal-plans"
 RECIPES = "http://localhost:5170/api/recipes"
@@ -76,6 +80,29 @@ def test_preview_ingredients_with_unlinked_ingredient_reports_it():
     assert len(body["unlinked"]) > 0
     for u in body["unlinked"]:
         assert u["recipe_name"] and u["ingredient_name"]
+
+
+def test_preview_recipe_with_no_servings_counts_once_per_cook(api):
+    """It has no yield to scale by, so planning it for four isn't four of it."""
+    item = make_stock_item(
+        stock_level_id=requests.get("http://localhost:5170/api/stock-levels").json()["items"][0]["stock_level_id"],
+        name=f"Flour {uuid4().hex[:8]}",
+    )
+    created = requests.post(RECIPES, json={
+        "name": f"No servings {uuid4().hex[:8]}",
+        "ingredients": [{"stock_item_id": item["stock_item_id"], "quantity": 250, "unit": "g"}],
+    })
+    assert created.status_code == 201, created.text
+    meal = {"recipe_id": created.json()["recipe_id"], "servings": 4}
+
+    def total(*meals):
+        resp = requests.post(f"{MEAL_PLANS}/preview-ingredients", json={"recipes": list(meals)})
+        assert resp.status_code == 200, resp.text
+        return resp.json()["items"][0]["total_quantity"]
+
+    assert total(meal) == 250
+    assert total(meal, meal) == 500
+    assert total({**meal, "cook_key": "a"}, {**meal, "cook_key": "a"}) == 250
 
 
 def test_preview_empty_selection_is_empty():
