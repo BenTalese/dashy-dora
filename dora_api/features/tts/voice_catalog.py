@@ -26,7 +26,12 @@ from dataclasses import dataclass
 # All catalog voices live in the official Piper voices repo. The `resolve`
 # endpoint serves the actual file (the `raw` endpoint serves the LFS pointer);
 # `<HF_BASE>/<hf_path>.onnx` and `.onnx.json` are the two files per voice.
-HF_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+#
+# Pinned to a commit (the repo's v1.0.0 tag), never `main`: upstream retrains
+# voices in place, which changes the file and fails every checksum below. To
+# adopt a newer voice, move this commit and the sizes + SHA-256s together.
+HF_REVISION = "375a0fe641dea077c2a47b4e9a056d6da521eed3"
+HF_BASE = f"https://huggingface.co/rhasspy/piper-voices/resolve/{HF_REVISION}"
 
 
 @dataclass(frozen=True, slots=True)

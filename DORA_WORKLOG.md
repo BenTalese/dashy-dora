@@ -41,6 +41,26 @@ next.
 
 ---
 
+## 2026-12-30 (later ×2): **Voice downloads pinned to an exact upstream version (FU-1012, unreleased)**
+
+**Owner:** "Fix the downloads".
+
+- Upstream has been retraining voices in place since November. Six of the eight catalog voices no longer matched their
+  SHA-256 (all but Kristin and Lessac), so Settings → Voice and the Docker and desktop builds refused them.
+- `voice_catalog.py` links to commit `375a0fe6` (upstream's v1.0.0 tag) through `HF_REVISION`. Same files and checksums as
+  before, so voices already downloaded are unaffected. The retrained voices weren't adopted.
+- `test_voice_catalog.py` fails if a link names a branch.
+- Bookarr has the same `main` links and is affected too. It's a separate repo and wasn't changed here.
+
+**Verified:** all eight downloaded with `_download_voice` and passed size and SHA-256, and each spoke a line through the
+bundled Piper. `fetch_default_voice.py` fetched Amy. Unit suite 1306 passed, 1 skipped, 1 xfailed. No image was rebuilt and
+Altair wasn't redeployed (it has its voices).
+**Standards:** R-003 checked (one constant, build and runtime share it); no new rule.
+
+**Next up:** release 1.0.4 when asked.
+
+---
+
 ## 2026-12-30 (later): **Planner counts a no-servings recipe once per cook (FU-1011, unreleased)**
 
 **Owner:** "fix the planner, push changes to github and altair."

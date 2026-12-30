@@ -42,6 +42,8 @@ bump means a schema or configuration change you need to act on when upgrading.
   headcount. "Cooking for" is hidden there, since there is nothing to rescale from.
 - **The meal planner counts a recipe with no servings once per cook.** Planning one for four asked for four times its
   ingredients. A linked batch is one cook. Build my week no longer prices these meals, same as a saved week.
+- **Voice downloads work again.** Six of Dora's eight voices, Amy included, had been replaced at the source and failed
+  their check. Dora now asks for the exact versions it was tested with.
 - **An import with nothing to structure keeps its text** in Instructions, as the message always said it did.
 
 ## [1.0.3] - 2026-11-16

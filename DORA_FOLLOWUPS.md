@@ -52,13 +52,6 @@ long session summary. Distinct from the other logs:
 
 # Open
 
-## [OPEN] FU-1012 - Voice downloads fail their checksum: the upstream files changed
-- **Raised:** 2026-12-30 (Altair deploy)
-- **Type:** finding
-- **What:** `voice_catalog.py` pins SHA-256s but links to `main` on Hugging Face, where Amy and Ryan are now different files (63,221,984 bytes, was 63,201,294). The image build refuses Amy and ships no bundled voice; Settings → Voice should refuse the same downloads. The other voices weren't compared. Installs that already have a voice, Altair included, keep it.
-- **Why deferred:** found during a deploy, outside what was asked.
-- **Recommended resolution:** now, before 1.0.4: pin the links to the commit the checksums came from, or adopt the new files after a listen.
-
 ## [OPEN] FU-1010 - Android app may be refused by a dev backend
 - **Raised:** 2026-12-29 (removing the iOS origins)
 - **Type:** finding
