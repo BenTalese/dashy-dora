@@ -16,7 +16,7 @@ resolutions go at the **top**.
 - **What:** `voice_catalog.py` pins SHA-256s but links to `main` on Hugging Face, where Amy and Ryan are now different files (63,221,984 bytes, was 63,201,294). The image build refuses Amy and ships no bundled voice; Settings → Voice should refuse the same downloads. The other voices weren't compared. Installs that already have a voice, Altair included, keep it.
 - **Why deferred:** found during a deploy, outside what was asked.
 - **Recommended resolution:** now, before 1.0.4: pin the links to the commit the checksums came from, or adopt the new files after a listen.
-- **State note (2026-12-30):** fixed. Six of eight had changed (all but Kristin and Lessac). `HF_REVISION` pins the links to the upstream v1.0.0 commit, where all eight match; `test_voice_catalog.py` refuses a link to a branch.
+- **State note (2026-12-30):** fixed. Six of eight had changed (all but Kristin and Lessac). `HF_REVISION` pins the links to the upstream v1.0.0 commit, where all eight match; `test_voice_catalog.py` refuses a link to a branch. Altair was affected after all: its data volume had no voices.
 
 ## [RESOLVED] FU-1011 - Planner treats a recipe with no servings as serving 1
 - **Raised:** 2026-12-30 (scale by ingredient)

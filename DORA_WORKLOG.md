@@ -53,8 +53,10 @@ next.
 - Bookarr has the same `main` links and is affected too. It's a separate repo and wasn't changed here.
 
 **Verified:** all eight downloaded with `_download_voice` and passed size and SHA-256, and each spoke a line through the
-bundled Piper. `fetch_default_voice.py` fetched Amy. Unit suite 1306 passed, 1 skipped, 1 xfailed. No image was rebuilt and
-Altair wasn't redeployed (it has its voices).
+bundled Piper. `fetch_default_voice.py` fetched Amy. Unit suite 1306 passed, 1 skipped, 1 xfailed. Deployed to
+Altair the same day: the image build fetched Amy, she reports ready, health is ok.
+**Correction:** Altair did not "keep its voices", as the entry below and FU-1012 say. Those files were dev data under
+`/app/.local`, which Dora never reads (FU-1013). It was on the browser voice from the 12-30 deploy until this one.
 **Standards:** R-003 checked (one constant, build and runtime share it); no new rule.
 
 **Next up:** release 1.0.4 when asked.
