@@ -10,6 +10,14 @@ resolutions go at the **top**.
 
 ---
 
+## [RESOLVED] FU-1013 - A deploy copies the laptop's `.local` dev data into Altair's image
+- **Raised:** 2026-12-30 (voice downloads)
+- **Type:** finding
+- **What:** `.local/` (dev logs, uploads, backups, cached images, voices and `.secret_key`) is ignored by git but not by `.dockerignore` or the rsync in `deploy-dora.sh`, so it lands in `/app/.local`, 349 MB. Dora doesn't read it there. Images built from GitHub don't have it.
+- **Why deferred:** outside the voice fix.
+- **Recommended resolution:** now: add `.local` to `.dockerignore` and to the script's excludes, then redeploy. The copy already in `~/DiscountDora` on Altair needs deleting by hand, since rsync leaves excluded folders alone.
+- **State note (2026-12-31):** fixed. `.local` is excluded in `.dockerignore` and in the deploy script; Altair's folder was a subset of the laptop's and is deleted.
+
 ## [RESOLVED] FU-1012 - Voice downloads fail their checksum: the upstream files changed
 - **Raised:** 2026-12-30 (Altair deploy)
 - **Type:** finding

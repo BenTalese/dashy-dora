@@ -10,6 +10,8 @@ web_app/.env.*
 !web_app/.env.example
 .git
 .gitignore
+# A dev checkout's runtime data: secret key, uploads, backups, logs (FU-1013).
+.local
 .pytest_cache
 .vscode
 **/__pycache__

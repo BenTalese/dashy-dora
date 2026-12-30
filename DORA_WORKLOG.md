@@ -41,6 +41,20 @@ next.
 
 ---
 
+## 2026-12-31: **Dev data kept out of deploys (FU-1013)**
+
+**Owner:** exclude `.local` from deploys, delete Altair's copy, push and redeploy.
+
+- `.dockerignore` and `~/Desktop/deploy-dora.sh` (not in this repo) both exclude `.local`, the dev checkout's runtime data.
+- Altair's `~/DiscountDora/.local` held nothing the laptop doesn't (3,713 files compared by name and size), so it was deleted.
+- Dora's own data on Altair is in Docker volumes and wasn't touched.
+
+**Standards:** no code change; no new rule.
+
+**Next up:** release 1.0.4 when asked.
+
+---
+
 ## 2026-12-30 (later ×2): **Voice downloads pinned to an exact upstream version (FU-1012, unreleased)**
 
 **Owner:** "Fix the downloads".
