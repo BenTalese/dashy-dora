@@ -50,6 +50,9 @@ next.
 - `build_week.cost_per_serving` returns None with no servings (it charged the whole pot per serving), so those meals sit
   outside the budget cap, as unpriced ones already did.
 
+**Deployed** to Altair (Dora only, data kept): healthy, new code confirmed in the container. The build couldn't fetch the
+default voice, see FU-1012.
+
 **Verified:** full unit and API suites, Vitest, vue-tsc, eslint. Not walked in the running planner.
 **Standards:** R-003 checked; no new rule.
 
