@@ -145,6 +145,9 @@ device packs for hardware items.
 
 ---
 
+## Verified live — voice download on Altair (2027-01-01)
+Owner downloaded Northern English from Settings → Voice; the server log shows it downloaded and Piper loaded it.
+
 ## Verified live — ranges, unit order, collections, phone picker (2026-11-16)
 Scratch backend on :5171, built SPA, Playwright with a Pixel 7 profile (`$q.platform.is.mobile` true). **Picker, before the fix:** the editor opened with the field's display input focused; typing "mil" went into it with no dialog and 0 options. **After:** nothing focused on open, a tap opens the dialog with its input focused, "mil" lists Coconut Milk, Full Cream Milk and Use "mil" (the last was missing on desktop and phone before). **Range:** From 1 / To 1 shows "Must be more than the lower amount."; 1 to 2 cup saves, the API returns `quantity 1, quantity_max 2`, the recipe reads "1–2 cup" after a reload, and cook mode at half the servings reads "½–1 cup". **Units:** the list opens tsp, tbsp, cup, g, kg, ml, L, then box, bunch, can… **Collections:** Settings → Kitchen setup → Collections lists the four seeded ones with recipe counts (0, 2, 6, 7); created "Slow Sundays", renamed "Weeknight dinners" to "Weeknights", deleted "Slow Sundays" (confirm said nothing uses it); the recipe page's Collection picker showed the renamed one. Ingredient half of the 11-10 phone-picker line deleted; a real-phone line stays because the owner's report was a first tap that did nothing, which emulation did not show.
 

@@ -41,6 +41,27 @@ next.
 
 ---
 
+## 2027-01-01: **Voice preview fixed, three British voices added (unreleased)**
+
+**Owner:** "the voice prview seems broken in dora. also are there more british/english options over american we can have?"
+
+- Altair's log had the cause: `piper-tts` 1.2.0 writing to stdout crashes at the second sentence (`OSError: Illegal seek`),
+  for every voice. Chat and cook mode hit the same error and fell back to the browser voice. The standalone Piper binary
+  (desktop builds) isn't affected, which is why the 12-30 check of all eight voices missed it.
+- `_run_piper` writes to a temporary file. `test_tts_piper_output.py` pins it with a stand-in Piper that fails the same way.
+- Added Cori, Alan and Southern English. The last is a 16 kHz voice, so the pitch shift reads the rate from the WAV.
+- Left out: Semaine (non-commercial licence); VCTK and ARU (many speakers in one file, needs a speaker setting).
+
+**Checked:** the new `_run_piper` ran against Altair's own Piper with Amy and Northern English, three sentences each. The
+six British voices downloaded, passed their checksums and spoke through the endpoint with the standalone binary. Unit
+tests 1310 passed, 1 skipped, 1 known xfail. Nobody has listened to the new voices, and the preview button wasn't clicked.
+
+**Standards:** no new rule. FU-1014 raised (onnxruntime telemetry).
+
+**Next up:** commit, push and deploy when asked.
+
+---
+
 ## 2026-12-31: **Dev data kept out of deploys (FU-1013)**
 
 **Owner:** exclude `.local` from deploys, delete Altair's copy, push and redeploy.
@@ -48,6 +69,8 @@ next.
 - `.dockerignore` and `~/Desktop/deploy-dora.sh` (not in this repo) both exclude `.local`, the dev checkout's runtime data.
 - Altair's `~/DiscountDora/.local` held nothing the laptop doesn't (3,713 files compared by name and size), so it was deleted.
 - Dora's own data on Altair is in Docker volumes and wasn't touched.
+- The six old, unused Dora images on Altair that still held `.local` are deleted (owner's OK). Five build cache entries there
+  from the 12-29 and 12-30 deploys are the same size as those copies, so they probably still hold it. Not pruned.
 
 **Standards:** no code change; no new rule.
 

@@ -52,6 +52,13 @@ long session summary. Distinct from the other logs:
 
 # Open
 
+## [OPEN] FU-1014 - onnxruntime in the Docker image tries to use Microsoft telemetry
+- **Raised:** 2027-01-01 (voice preview fix)
+- **Type:** finding
+- **What:** onnxruntime 1.32 (pulled in by Piper, Whisper and RapidOCR) logs "Failed to persist telemetry device ID" when Piper runs on Altair, and its library names `mobile.events.data.microsoft.com` and `ORT_DISABLE_TELEMETRY`. Whether anything is sent wasn't checked. Dora is meant to run offline.
+- **Why deferred:** outside the preview fix.
+- **Recommended resolution:** now: set `ORT_DISABLE_TELEMETRY=1` in the Dockerfile and the desktop launcher, and confirm the warning goes away.
+
 ## [OPEN] FU-1010 - Android app may be refused by a dev backend
 - **Raised:** 2026-12-29 (removing the iOS origins)
 - **Type:** finding

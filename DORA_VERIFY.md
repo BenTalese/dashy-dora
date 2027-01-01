@@ -707,12 +707,6 @@ Most of this batch was driven live at 375px and 1280px and those lines are not
 here. What's left needs either a real device, a real download, or an install
 shaped differently from the scratch stack.
 
-- [ ] Piper voice download works end to end again — Settings → Voice, download a
-      voice and confirm it reaches **Ready** rather than erroring with
-      `name 'onnx_tmp' is not defined`. (The rename block had drifted into
-      `_record_progress`; fixed, and pinned by
-      `tests/test_voice_provision_download.py`, but nothing has downloaded a
-      real 60 MB model since.)
 - [ ] On the **Docker install over plain http://**, About → *Install as an app*
       now says installing needs a secure connection and names HTTPS — not
       "isn't available in this browser". Then, behind HTTPS, confirm the install

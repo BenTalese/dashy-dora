@@ -39,6 +39,7 @@ import os
 import shutil
 import struct
 import subprocess
+import tempfile
 from pathlib import Path
 
 from flask import Response, json, jsonify, request
@@ -242,21 +243,15 @@ def synthesize():
         if val is not None:
             params[key] = val
 
-    args = [piper, "--model", str(model), "--output_file", "-"]
+    knobs: list[str] = []
     for key in _PIPER_PARAM_KEYS:
         if key in params:
-            args.extend([f"--{key}", str(params[key])])
+            knobs.extend([f"--{key}", str(params[key])])
 
     pitch_semitones = float(params.get("pitch_semitones", 0.0))
 
     try:
-        result = subprocess.run(
-            args,
-            input=text.encode("utf-8"),
-            capture_output=True,
-            timeout=30,
-            check=True,
-        )
+        wav = _run_piper(piper, model, knobs, text)
     except subprocess.TimeoutExpired:
         return _for_tts_client(_problem(504, "Piper timed out"), "Piper timed out")
     except subprocess.CalledProcessError as exc:
@@ -265,11 +260,28 @@ def synthesize():
             internal_server_error("Piper synthesis failed"), "Piper synthesis failed",
         )
 
-    wav = result.stdout
     if abs(pitch_semitones) > 0.01:
         wav = _pitch_shift(wav, pitch_semitones) or wav
 
     return Response(with_lead_in(wav, _LEAD_IN_SECONDS), mimetype="audio/wav")
+
+
+def _run_piper(piper: str, model: Path, knobs: list[str], text: str) -> bytes:
+    """Speak ``text`` and return the WAV.
+
+    Written to a file, never stdout: the pip-installed Piper rewrites the WAV
+    header after the second sentence, which a pipe can't do, so anything
+    longer than one sentence failed."""
+    with tempfile.TemporaryDirectory(prefix="dora-tts-") as folder:
+        out = Path(folder) / "speech.wav"
+        subprocess.run(
+            [piper, "--model", str(model), "--output_file", str(out), *knobs],
+            input=text.encode("utf-8"),
+            capture_output=True,
+            timeout=30,
+            check=True,
+        )
+        return out.read_bytes()
 
 
 def with_lead_in(wav: bytes, seconds: float) -> bytes:
@@ -330,9 +342,9 @@ def _pitch_shift(wav: bytes, semitones: float) -> bytes | None:
         tempo_chain.append("atempo=2.0")
         remaining /= 2.0
     tempo_chain.append(f"atempo={remaining:.6f}")
-    # Piper WAV is 22050 Hz mono; reading the header would be safer
-    # but Piper voices all use 22050 in practice.
-    sr = 22050
+    # Medium voices are 22050 Hz and low ones 16000. Piper writes the plain
+    # 44-byte header, where the rate is at byte 24.
+    sr = struct.unpack("<I", wav[24:28])[0]
     filt = f"asetrate={int(sr * ratio)},aresample={sr}," + ",".join(tempo_chain)
     try:
         out = subprocess.run(

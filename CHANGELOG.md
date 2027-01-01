@@ -18,6 +18,8 @@ bump means a schema or configuration change you need to act on when upgrading.
   its level. Unsaved edits to the recipe are left alone.
 - **Scale a recipe by one ingredient.** In cook mode, tap an ingredient's amount and type what you're using: 600ml of
   cream down to 500ml takes 250g of flour to 208g and 3 eggs to 2½. It lasts for that cook; the recipe isn't changed.
+- **Three more British voices.** Cori, Alan and Southern English join Jenny, Alba and Northern English in Settings →
+  Voice. Each is a download of about 60 MB.
 
 ### Removed
 
@@ -42,6 +44,8 @@ bump means a schema or configuration change you need to act on when upgrading.
   headcount. "Cooking for" is hidden there, since there is nothing to rescale from.
 - **The meal planner counts a recipe with no servings once per cook.** Planning one for four asked for four times its
   ingredients. A linked batch is one cook. Build my week no longer prices these meals, same as a saved week.
+- **Dora's voice reads more than one sentence.** On Docker, the voice preview failed, and longer replies and cooking
+  steps fell back to the browser's voice.
 - **Voice downloads work again.** Six of Dora's eight voices, Amy included, had been replaced at the source and failed
   their check. Dora now asks for the exact versions it was tested with.
 - **An import with nothing to structure keeps its text** in Instructions, as the message always said it did.
