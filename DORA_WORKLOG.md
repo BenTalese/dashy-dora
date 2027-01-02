@@ -62,7 +62,11 @@ and without servings, leave out, reload, count again, editor switch. Not run on 
 
 **Standards:** R-003 kept (the server decides what counts). No new rule. FU-1017 raised.
 
-**Next up:** not committed or deployed; Altair still shows the old label.
+**Deployed:** Altair, 2027-01-02, from `e9d1e924`. The migration ran; recipes, ingredient lines and stock items are identical to
+the backup taken just before (`/app/data/dora.data.db.bak-pre-nutrition-ignored-20270102` in the container). The biscotti page
+shows "Whole recipe" and offers Leave out.
+
+**Next up:** FU-1016 and FU-1017 if nutrition figures are to be trusted further.
 
 ---
 
