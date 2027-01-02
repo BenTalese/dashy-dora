@@ -28,7 +28,8 @@ one.
 
 Optional ingredients sit outside both halves of the coverage ratio, matching
 the cookability rule's treatment of them (R-003): they aren't part of the
-recipe as written, so they neither add nutrients nor count as a gap.
+recipe as written, so they neither add nutrients nor count as a gap. Rows the
+cook left out (`nutrition_ignored`) are treated the same way.
 """
 from dataclasses import dataclass, field
 from typing import Iterable, List
@@ -121,6 +122,7 @@ class IngredientInput:
     quantity: float | None
     unit: str | None
     is_optional: bool = False
+    nutrition_ignored: bool = False
     # What to call this row when it lands in `uncounted_ingredients`. Only the
     # detail path fills it — the list path never emits the per-ingredient gaps
     # (see `get_recipes._nutrition_dto`), so paying to carry a label there
@@ -151,6 +153,7 @@ def input_from_entity(recipe) -> RecipeNutritionInput:  # noqa: ANN001
                 quantity = ing.quantity,
                 unit = ing.unit,
                 is_optional = getattr(ing, "is_optional", False),
+                nutrition_ignored = ing.nutrition_ignored,
                 # The pantry item's name when there is one: a gap on a linked
                 # row is fixed on that item, so naming it the way the pantry
                 # does is what makes the fix findable. Unlinked rows have only
@@ -246,6 +249,10 @@ class RecipeNutrition:
     nutri_score: ns.NutriScore | None = None
 
 
+def _is_counted(ingredient: IngredientInput) -> bool:
+    return not ingredient.is_optional and not ingredient.nutrition_ignored
+
+
 def _rollup_one(recipe: 'RecipeNutritionInput', food_ids_by_item: dict, foods: dict, portions: dict) -> RecipeNutrition:
     totals = {key: 0.0 for key, _ in _SUMMED_NUTRIENTS}
     contributors = dict.fromkeys(totals, 0)
@@ -259,7 +266,7 @@ def _rollup_one(recipe: 'RecipeNutritionInput', food_ids_by_item: dict, foods: d
     fvnl_grams = 0.0
     fvl_grams = 0.0
 
-    required = [ing for ing in recipe.ingredients if not ing.is_optional]
+    required = [ing for ing in recipe.ingredients if _is_counted(ing)]
 
     def gap(ingredient: 'IngredientInput', reason: str) -> None:
         """Record a gap both ways — the count the coverage line reads, and the
@@ -459,7 +466,7 @@ def rollup_recipes_nutrition(repository: Repository, recipes: Iterable['RecipeNu
         ingredient.stock_item_id
         for recipe in recipes
         for ingredient in recipe.ingredients
-        if ingredient.stock_item_id is not None and not ingredient.is_optional
+        if ingredient.stock_item_id is not None and _is_counted(ingredient)
     })
     food_ids_by_item = food_ids_by_stock_item(repository, stock_item_ids)
     food_ids = list(set(food_ids_by_item.values()))

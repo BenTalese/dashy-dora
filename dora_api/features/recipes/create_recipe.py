@@ -207,6 +207,7 @@ class CreateRecipeHandler:
                 preferred_buy_id = _Choice.preferred_buy_id,
                 selected_product_id = _Choice.selected_product_id,
                 quantity_max = _IngredientRequest.quantity_max,
+                nutrition_ignored = _IngredientRequest.nutrition_ignored,
             )
             _Ingredients.append(_NewIngredient)
             _IngredientPairs.append((_IngredientRequest.client_id, _NewIngredient))

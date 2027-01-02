@@ -379,6 +379,7 @@ export const HELP_TOPICS: HelpTopic[] = [
                 title: 'Nutrition: off, simple, complex',
                 summary: 'Simple: type kcal per serving. Complex: link items to foods and Dora totals energy per serving, with coverage and a Health Star Rating or Nutri-Score.',
                 setting: NUTRITION,
+                how: 'To leave an ingredient out, such as orange rind, open Nutrition on the recipe and tap Leave out, or use the switch in the ingredient’s editor.',
                 note: 'Ratings are estimates. A missing figure flatters them, and the panel says which.',
             },
             {

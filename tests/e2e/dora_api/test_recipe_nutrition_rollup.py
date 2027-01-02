@@ -258,3 +258,37 @@ def test__recipe_list__RollupCostsAFixedNumberOfQueries(api):
         assert (many.count - few.count) <= 0.5 * extra_recipes, (few.count, many.count, extra_recipes)
     finally:
         _set_mode("simple")
+
+
+def test__nutrition_ignored__SurvivesSaveAndNewVersion_AndLeavesTheRollup(api):
+    foods = _seed_foods()
+    _set_mode("complex")
+    try:
+        rind = _linked_item("Rind", foods["banana"])
+        recipe_id = _make_recipe([
+            {"stock_item_id": _linked_item("Flour", foods["flour"]), "quantity": 100, "unit": "g"},
+            {"stock_item_id": rind, "quantity": None, "unit": None},
+        ])
+        before = _detail(recipe_id)
+        assert before["nutrition"]["total_count"] == 2
+        assert [i["nutrition_ignored"] for i in before["ingredients"]] == [False, False]
+
+        resp = requests.patch(f"{RECIPES}/{recipe_id}", json={"ingredients": [
+            {"stock_item_id": i["stock_item_id"], "quantity": i["quantity"], "unit": i["unit"],
+             "nutrition_ignored": i["stock_item_id"] == rind}
+            for i in before["ingredients"]
+        ]})
+        assert resp.status_code in (200, 204), resp.text
+
+        version = requests.post(f"{RECIPES}/{recipe_id}/new-version", json={})
+        assert version.status_code in (200, 201), version.text
+        for rid in (recipe_id, version.json()["recipe_id"]):
+            detail = _detail(rid)
+            ignored = {i["stock_item_id"] for i in detail["ingredients"] if i["nutrition_ignored"]}
+            assert ignored == {rind}
+            assert detail["nutrition"]["kcal"] == 364
+            assert detail["nutrition"]["total_count"] == 1
+            assert detail["nutrition"]["uncounted_ingredients"] == []
+        assert _list_row(recipe_id)["nutrition"]["total_count"] == 1
+    finally:
+        _set_mode("off")

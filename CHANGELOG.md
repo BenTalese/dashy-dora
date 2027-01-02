@@ -18,6 +18,9 @@ bump means a schema or configuration change you need to act on when upgrading.
   its level. Unsaved edits to the recipe are left alone.
 - **Scale a recipe by one ingredient.** In cook mode, tap an ingredient's amount and type what you're using: 600ml of
   cream down to 500ml takes 250g of flour to 208g and 3 eggs to 2½. It lasts for that cook; the recipe isn't changed.
+- **Leave an ingredient out of a recipe's nutrition.** For orange rind, a bay leaf or oil that gets poured off: tap Leave
+  out on the recipe's Nutrition card, or use the switch in the ingredient's editor. It stays on the recipe and in its
+  cost and shopping. Count it puts it back. Upgrading adds a database column by itself.
 - **Three more British voices.** Cori, Alan and Southern English join Jenny, Alba and Northern English in Settings →
   Voice. Each is a download of about 60 MB.
 
@@ -37,6 +40,8 @@ bump means a schema or configuration change you need to act on when upgrading.
 
 ### Fixed
 
+- **Calories on a recipe with no servings** were the whole batch but read "Per serving" at the top of the recipe. They now
+  read "Whole recipe".
 - **Imported amounts.** "2 large eggs" came in as 2 litres of "arge eggs", and "½ cup" lost its amount.
 - **Free text ingredients show their amount once.** "1.6kg 1.6kg whole chicken" now reads "1.6kg whole chicken" on the
   recipe, in cook mode, on the print view and in the meal planner. Recipes you already have are fixed too.

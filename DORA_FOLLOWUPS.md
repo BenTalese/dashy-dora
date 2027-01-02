@@ -52,6 +52,27 @@ long session summary. Distinct from the other logs:
 
 # Open
 
+## [OPEN] FU-1017 - Cup and spoon weights can come from the wrong form of a food
+- **Raised:** 2027-01-02 (checking a recipe's nutrition on Altair)
+- **Type:** finding
+- **What:** `household_measures.match_portion` takes the shortest measure that mentions the unit. For some foods that is the wrong one: a cup of cream uses "cup, whipped" (120 g) not "cup, fluid" (238 g), a cup of almond meal uses "cup, whole" (143 g) not "cup, ground" (95 g), and a teaspoon of pepper uses whole peppercorns. On Altair this touches 3 cream, 2 almond meal and 31 pepper lines. Three eggs with no size also count as medium (44 g each), not large (50 g). Recipe cost uses the same function.
+- **Why deferred:** the owner asked about one recipe, which weighs in grams and millilitres and isn't affected beyond the eggs.
+- **Recommended resolution:** opportunistic, with FU-1016: prefer a measure whose qualifier matches the item or food name ("meal", "ground"), and prefer "fluid" over "whipped".
+
+## [OPEN] FU-1016 - "Confident" nutrition matches are often the wrong food
+- **Raised:** 2027-01-02 (linking Altair's stock items to foods)
+- **Type:** finding
+- **What:** "Accept all" on Settings > Nutrition matching offered 102 confident matches on Altair, many wrong: Milk to "Crackers, milk", Almonds to "Oil, almond", Eggs to "Bread, egg", Potatoes to "Potato flour", Cinnamon to "Bread, cinnamon", Tomatoes to "Tomato powder". `suggestions._score` ignores which word is the head of the USDA name, and ties go to the shorter name, so a one-word item matches any short name containing it. The button's promise (near-certain only) doesn't hold.
+- **Why deferred:** the task was linking data, not changing the matcher.
+- **Recommended resolution:** now, before anyone uses "Accept all": weigh the USDA head noun (the part before the first comma, after generic prefixes like "Nuts," and "Spices,") and prefer "raw"/"whole" rows. The hand-checked links on Altair are a ready calibration set.
+
+## [OPEN] FU-1015 - Picking an Open Food Facts result returns a 500 when that service is busy
+- **Raised:** 2027-01-02 (linking Altair's stock items to foods)
+- **Type:** finding
+- **What:** `POST /api/nutrition/foods/resolve` lets the `RuntimeError` from `_fetch_json` escape, so a 429 or 503 from Open Food Facts reaches the user as a server error. The search endpoint already handles the same failure and reports it in `sources_failed`.
+- **Why deferred:** outside the linking task.
+- **Recommended resolution:** opportunistic: catch it in `resolve_food_endpoint` and say the service is busy, try again shortly.
+
 ## [OPEN] FU-1014 - onnxruntime in the Docker image tries to use Microsoft telemetry
 - **Raised:** 2027-01-01 (voice preview fix)
 - **Type:** finding

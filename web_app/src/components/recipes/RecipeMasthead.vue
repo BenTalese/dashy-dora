@@ -144,7 +144,7 @@
                 </div>
                 <div v-if="headlineKcal !== null" class="rn__fact">
                     <span class="rn__factk">
-                        <q-icon :name="ICONS.local_fire_department" size="14px" />Per serving
+                        <q-icon :name="ICONS.local_fire_department" size="14px" />{{ kcalBasisLabel }}
                     </span>
                     <span class="rn__factv">{{ headlineKcal }} kcal</span>
                 </div>
@@ -280,6 +280,12 @@
         if (isComplex.value && recipe.value?.nutrition?.kcal) return Math.round(recipe.value.nutrition.kcal);
         return form.kcal ?? null;
     });
+    // With no servings set the rollup is the whole batch, and says so.
+    const kcalBasisLabel = computed(() => (
+        isComplex.value && recipe.value?.nutrition?.kcal && recipe.value.nutrition.basis === 'recipe'
+            ? 'Whole recipe'
+            : 'Per serving'
+    ));
 
     // ── Photo ───────────────────────────────────────────────────────────
     // Every photo control lives on the photo itself, so the tile is the only

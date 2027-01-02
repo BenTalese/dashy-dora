@@ -144,6 +144,8 @@ class RecipeIngredientDto:
     selected_product_id: UUID | None = None
     # High end of a quantity range; null for a single amount.
     quantity_max: float | None = None
+    # Left out of the nutrition rollup.
+    nutrition_ignored: bool = False
     # `raw_text` without the amount it opens with, for a surface that prints
     # `quantity` beside it (`name_beside_amount`).
     raw_text_name: str | None = None
@@ -180,6 +182,7 @@ class RecipeIngredientDto:
             preferred_buy_id = ingredient.preferred_buy_id,
             selected_product_id = ingredient.selected_product_id,
             quantity_max = ingredient.quantity_max,
+            nutrition_ignored = ingredient.nutrition_ignored,
             raw_text_name = name_beside_amount(
                 ingredient.raw_text, ingredient.quantity, ingredient.unit,
             ),
@@ -1297,6 +1300,7 @@ class GetRecipesHandler:
                         quantity=ing.quantity,
                         unit=ing.unit,
                         is_optional=ing.is_optional,
+                        nutrition_ignored=ing.nutrition_ignored,
                     )
                     for ing in dto.ingredients
                 ],

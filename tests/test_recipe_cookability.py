@@ -41,6 +41,7 @@ def _item(level_sequence, name="item"):
 _INGREDIENT_DEFAULTS = dict(
     section_id=None, is_optional=False, raw_text=None,
     label=None, preferred_buy_id=None, selected_product_id=None, quantity_max=None,
+    nutrition_ignored=False,
 )
 
 

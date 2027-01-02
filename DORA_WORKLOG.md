@@ -41,6 +41,73 @@ next.
 
 ---
 
+## 2027-01-02 (latest): **Nutrition label fixed; ingredients can be left out of nutrition (unreleased)**
+
+**Owner:** "whats up with the nutrition calc? seems wrong?" on Auntie Liz's Soft Biscotti, and "might need the ability to mark
+ingredients as not contributing to the nutrition", e.g. lemon or orange rind.
+
+- The sum was right for the whole batch (3,765 kcal). The recipe has no servings, and `RecipeMasthead` always said "Per
+  serving". It now says "Whole recipe" when the server's basis is the recipe. 103 of Altair's 215 recipes have no servings.
+- New `RecipeIngredient.nutrition_ignored` (migration `b7e2d5a9c4f1`). The rollup treats it like an optional row: no
+  nutrients, no gap. Cost, stock and shopping ignore the flag. New versions of a recipe keep it.
+- Set from the Nutrition card (Leave out / Count it) or the ingredient editor, complex mode only. The card saves at once
+  unless the page has other unsaved edits, in which case it joins them.
+- The migration's default is the literal '0': `sa.false()` makes SQLite rebuild the table and misname its CHECK constraint.
+  `test_migrations` caught it.
+- Sodium on that recipe (6,236 mg) is nearly all the US self-raising flour entry, which has salt added. Data, not maths.
+
+**Checked:** whole backend suite; its 17 failures (16 stubs missing the new field, 1 the migration default) were fixed and
+those files rerun green. Web unit tests, type-check and lint pass. Driven in a scratch copy on desktop and phone widths: label with
+and without servings, leave out, reload, count again, editor switch. Not run on Postgres.
+
+**Standards:** R-003 kept (the server decides what counts). No new rule. FU-1017 raised.
+
+**Next up:** not committed or deployed; Altair still shows the old label.
+
+---
+
+## 2027-01-02 (later): **Duplicate stock items merged on Altair (data only, no code)**
+
+**Owner:** treat fresh and dried basil as one; then "merge Fresh thyme into thyme, minced garlic into garlic, minced ginger into
+ginger, minced chilli into chilli, rename rosemary, delete cheese grated and remove block from cheese block", leave the rest.
+
+- Moved 60 recipe ingredient lines through Dora's own recipe update: Fresh basil to Basil (17), Fresh thyme to Thyme (4),
+  Minced garlic to Garlic (29), Minced ginger to Ginger (9), Minced chilli to Chilli (1). There was no Dried basil item.
+- Deleted those five emptied items and Cheese (grated), which no recipe used.
+- Renamed Fresh rosemary to Rosemary and Cheese (block) to Cheese.
+- Owner chose to leave Italian herbs, Raw sugar, Beef strips and the other near-duplicates as separate items.
+- Dora has no merge feature for stock items. Sending `ingredients` to the recipe PATCH replaces every row, so structured
+  recipes need their `steps` resent with it or the step links are lost.
+
+**Checked:** read-only database comparison before and after. For the four later merges it covered all 215 recipes and 2,868
+ingredient lines; for basil, the 44 recipes using either item. Only the intended links changed. The recipe pages weren't
+looked at one by one.
+
+**Next up:** nothing from this.
+
+## 2027-01-02: **Altair's stock items linked to nutrition foods (data only, no code)**
+
+**Owner:** "on altair / 192.168.1.126, help me link as many stock items to nutritional info as you can using the built-in features."
+
+- Linked 280 items through Dora's own API (the calls behind "Use this" and the picker): 252 to the USDA data, 28 to Open Food
+  Facts. 305 of 321 items are now linked; 25 of those were linked before. Existing links were left alone.
+- Didn't use "Accept all": many of its 102 confident matches were wrong (FU-1016). Ambiguous items were settled by how the
+  recipes use them: lentils and beans are canned, shiitakes are dried, stock is the liquid.
+- 32 links are stand-ins for a similar food (e.g. Broccolini to broccoli, Potato starch to cornflour).
+- Not linked: 13 items that are too vague or have no usable data, and 3 non-foods (dishwash liquid, laundry detergent, paper
+  towels), which the owner then had marked "Not a food".
+- During the run the owner deleted Dumplings, and a fork of this session merged Fresh basil into Basil at their request.
+
+**Checked:** read the database back (read-only) after linking: every USDA link matches the intended food and no earlier link
+changed. 201 of 215 recipes show a calorie figure, 46 with enough coverage to count as reliable. The main gap is
+ingredient lines with no amount (726). The recipe pages weren't looked at one by one.
+
+**Standards:** no code touched, no new rule. FU-1015 and FU-1016 raised.
+
+**Next up:** FU-1016 if "Accept all" is to be trusted.
+
+---
+
 ## 2027-01-01: **Voice preview fixed, three British voices added (unreleased)**
 
 **Owner:** "the voice prview seems broken in dora. also are there more british/english options over american we can have?"

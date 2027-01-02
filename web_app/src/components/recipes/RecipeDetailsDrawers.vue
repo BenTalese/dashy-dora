@@ -68,8 +68,11 @@
                      rather than patched in place (R-003). -->
                 <RecipeNutritionCard
                     :nutrition="recipe.nutrition"
+                    :left-out="leftOutIngredients"
+                    :busy="saveState === 'saving'"
                     @linked="loadRecipe"
                     @edit-ingredient="onEditGapIngredient"
+                    @set-left-out="onSetLeftOut"
                 />
             </div>
         </q-expansion-item>
@@ -186,6 +189,7 @@
     import RecipeNutritionCard from 'src/components/recipes/RecipeNutritionCard.vue';
 
     import { ICONS } from 'src/style/icons';
+    import { ingredientDisplayName } from 'src/helpers/recipeIngredientLabel';
     import { formatDate } from 'src/composables/useDateFormat';
     import { useNutritionMode } from 'src/composables/useNutritionMode';
     import { useRecipeDetail } from 'src/composables/useRecipeDetail';
@@ -194,7 +198,7 @@
 
     const router = useRouter();
     const {
-        recipe, form, markDirty, loadRecipe, newVersionLoading, onNewVersion, requestIngredientEdit,
+        recipe, form, dirty, saveState, markDirty, onSave, loadRecipe, newVersionLoading, onNewVersion, requestIngredientEdit,
     } = useRecipeDetail();
     const { dietaryTagOptions } = storeToRefs(useRecipeVocabStore());
     const { isComplex } = useNutritionMode();
@@ -217,6 +221,27 @@
     function onEditGapIngredient(gap: RecipeNutritionGapIngredient) {
         const row = form.ingredients.find((r) => r.client_id === gap.recipe_ingredient_id);
         requestIngredientEdit(row?.client_id ?? null);
+    }
+
+    const leftOutIngredients = computed(() =>
+        (recipe.value?.ingredients ?? [])
+            .filter((i) => i.nutrition_ignored)
+            .map((i) => ({
+                id: i.recipe_ingredient_id,
+                name: ingredientDisplayName({
+                    label: i.label, stock_item_name: i.stock_item_name, raw_text: i.raw_text,
+                }),
+            })));
+
+    /** Saves straight away when nothing else is being edited. Otherwise it
+     *  joins the unsaved edits, so this button never commits those. */
+    async function onSetLeftOut(ingredientId: string | null, leftOut: boolean) {
+        const row = form.ingredients.find((r) => r.client_id === ingredientId);
+        if (!row) return;
+        const hadEdits = dirty.value;
+        row.nutrition_ignored = leftOut;
+        markDirty();
+        if (!hadEdits) await onSave();
     }
 
     const versionSiblings = computed(() => recipe.value?.version_siblings ?? []);

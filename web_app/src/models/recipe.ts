@@ -32,6 +32,9 @@ export type RecipeIngredient = {
      *  shopping-list picker (unchecked by default), and dimmed in cook
      *  mode. Default false (column is NOT NULL server-side). */
     is_optional: boolean;
+    /** Left out of the recipe's nutrition (rind, a bay leaf). Still bought,
+     *  costed and checked for stock. */
+    nutrition_ignored: boolean;
     /** IMPL_PLAN_RECIPE_IMPORTER §Chunk 4 — the ingredient text as the
      *  user pasted or imported. Persists even after linking. UI prefers
      *  it when non-empty for the ingredient label ("1 pound ground

@@ -47,6 +47,9 @@ class RecipeIngredient(BaseEntity):
     # nutrition, scaling maths and the planner's totals all read `quantity`,
     # so a range counts as its low end everywhere a number is needed.
     quantity_max: float | None = None
+    # Left out of the nutrition rollup: orange rind, a bay leaf, frying oil
+    # that gets poured off. Still bought, costed and checked for stock.
+    nutrition_ignored: bool = False
 
     class Fields(BaseEntity.Fields):
         NOTES = "notes"
@@ -60,3 +63,4 @@ class RecipeIngredient(BaseEntity):
         PREFERRED_BUY_ID = "preferred_buy_id"
         SELECTED_PRODUCT_ID = "selected_product_id"
         QUANTITY_MAX = "quantity_max"
+        NUTRITION_IGNORED = "nutrition_ignored"

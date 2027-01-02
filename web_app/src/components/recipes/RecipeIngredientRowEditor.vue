@@ -224,6 +224,7 @@
             <!-- One label, both states: a toggle whose text changes with it
                  makes you read the sentence to work out which way it's set. -->
             <q-toggle v-model="draft.is_optional" label="Optional" />
+            <q-toggle v-if="isComplex" v-model="draft.nutrition_ignored" label="Leave out of nutrition" />
 
             <q-input
                 v-model="draft.notes"
@@ -278,6 +279,7 @@
     import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
     import { useUnitOptions } from 'src/composables/useUnitOptions';
     import { useFeatureFlags } from 'src/composables/useFeatureFlags';
+    import { useNutritionMode } from 'src/composables/useNutritionMode';
     import StockItemApiService from 'src/services/api/stockItemApiService';
     import type { LinkedProduct, PreferredBuy } from 'src/models/stockItemDetail';
     import { useStockItemStore } from 'src/stores/stockItemStore';
@@ -313,6 +315,7 @@
     const { stockItems } = storeToRefs(stockItemStore);
     const { stockLevels } = storeToRefs(stockLevelStore);
     const { products: productsEnabled } = useFeatureFlags();
+    const { isComplex } = useNutritionMode();
     const stockItemApi = new StockItemApiService();
 
     const open = computed({
@@ -370,6 +373,7 @@
                 notes: row.notes ?? null,
                 section_client_id: row.section_client_id ?? null,
                 is_optional: row.is_optional ?? false,
+                nutrition_ignored: row.nutrition_ignored ?? false,
                 label: row.label ?? null,
                 preferred_buy_id: row.preferred_buy_id ?? null,
                 selected_product_id: row.selected_product_id ?? null,

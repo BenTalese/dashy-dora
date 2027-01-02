@@ -62,11 +62,13 @@ class _StockItem:
 
 
 class _Ingredient:
-    def __init__(self, stock_item=None, quantity=None, unit=None, is_optional=False):
+    def __init__(self, stock_item=None, quantity=None, unit=None, is_optional=False,
+                 nutrition_ignored=False):
         self.stock_item = stock_item
         self.quantity = quantity
         self.unit = unit
         self.is_optional = is_optional
+        self.nutrition_ignored = nutrition_ignored
         self.id = uuid4()
 
 
@@ -380,6 +382,22 @@ def test__rollup__OptionalIngredients__SitOutsideBothHalvesOfTheRatio():
 #endregion
 
 #region basis
+
+def test__rollup__IgnoredIngredients__AddNothingAndAreNotAGap():
+    flour = _Food("Flour", kcal=364.0)
+    lemon = _Food("Lemons", kcal=29.0)
+    recipe = _Recipe([
+        _Ingredient(_StockItem("Flour", flour), 100, "g"),
+        _Ingredient(_StockItem("Lemons", lemon), None, None, nutrition_ignored=True),
+        _Ingredient(_StockItem("Oranges", lemon), 100, "g", nutrition_ignored=True),
+    ])
+
+    result = rollup_recipe_nutrition(_repo_for(recipe, foods=[flour, lemon]), recipe)
+
+    assert result.kcal == 364
+    assert (result.counted_count, result.total_count) == (1, 1)
+    assert result.uncounted == {}
+
 
 def test__rollup__ServingsTypedIn__DividesPerServing():
     food = _Food("Flour", kcal=100.0, protein=10.0)

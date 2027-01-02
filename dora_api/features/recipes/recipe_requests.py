@@ -33,6 +33,8 @@ class RecipeIngredientRequest(BaseModel):
     # Cookbook revision §1.9 — optional ingredients are ignored by the
     # cookability rule. Omitting the field = a required ingredient.
     is_optional: bool = False
+    # Left out of the nutrition rollup. Omitting the field = counted.
+    nutrition_ignored: bool = False
     # Which one of the stock item this recipe means (`ingredient_choice`).
     label: str | None = Field(default = None, max_length = 255)
     preferred_buy_id: UUID | None = None

@@ -197,6 +197,34 @@
                         :label="group.actionLabel"
                         @click="emit('edit-ingredient', entry.row)"
                     />
+                    <BaseButton
+                        v-if="entry.row.recipe_ingredient_id"
+                        variant="ghost"
+                        dense
+                        size="sm"
+                        :icon="ICONS.visibility_off"
+                        label="Leave out"
+                        :disable="busy"
+                        @click="emit('set-left-out', entry.row.recipe_ingredient_id, true)"
+                    />
+                </li>
+            </ul>
+        </template>
+
+        <template v-if="leftOut.length">
+            <div class="rnut__grouphead">Left out of nutrition</div>
+            <ul class="rnut__gaps">
+                <li v-for="row in leftOut" :key="row.id">
+                    <span class="rnut__gapname">{{ row.name }}</span>
+                    <BaseButton
+                        variant="ghost"
+                        dense
+                        size="sm"
+                        :icon="ICONS.undo"
+                        label="Count it"
+                        :disable="busy"
+                        @click="emit('set-left-out', row.id, false)"
+                    />
                 </li>
             </ul>
         </template>
@@ -237,7 +265,12 @@
     import { useSettingsSave } from 'src/composables/useSettingsSave';
     import { useStockItemStore } from 'src/stores/stockItemStore';
 
-    const props = defineProps<{ nutrition: RecipeNutrition }>();
+    const props = defineProps<{
+        nutrition: RecipeNutrition;
+        /** Ingredients the cook left out of the figures. */
+        leftOut: { id: string; name: string }[];
+        busy: boolean;
+    }>();
 
     /** Fired once a food has been linked to one of the gap rows, so the page
      *  can re-fetch the recipe — the rollup that produced everything on this
@@ -247,6 +280,7 @@
         /** FU-895 — a gap fixed on the ingredient row rather than the stock
          *  item; the row names its `recipe_ingredient_id`. */
         (e: 'edit-ingredient', row: RecipeNutritionGapIngredient): void;
+        (e: 'set-left-out', ingredientId: string, leftOut: boolean): void;
     }>();
 
     const s = (count: number) => (count === 1 ? '' : 's');
@@ -276,7 +310,7 @@
 
     const coverageLine = computed(() => {
         const { counted_count: counted, total_count: total, basis } = props.nutrition;
-        if (total === 0) return 'This recipe has no ingredients yet';
+        if (total === 0) return 'No ingredients to count';
         if (counted === 0) return `From 0 of ${total} ingredient${s(total)}`;
         const suffix = basis === 'recipe' ? ' · add servings for a per-serving figure' : '';
         return `From ${counted} of ${total} ingredient${s(total)}${suffix}`;
@@ -577,6 +611,7 @@
     .rnut__gaps > li {
         display: flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: var(--space-2);
         padding: var(--space-1) var(--space-3);
         border-radius: var(--radius-sm);
@@ -585,7 +620,8 @@
         color: var(--text-primary);
         min-height: 36px;
     }
-    .rnut__gapname { flex: 1; min-width: 0; }
+    /* Two buttons drop under a long name on a phone rather than squeeze it. */
+    .rnut__gapname { flex: 1 1 8rem; min-width: 0; }
     /* The action inside is a `BaseButton`, which lifts to the 44px floor on a
        touch device — the row has to make room for it rather than clip it. */
     @media (pointer: coarse) {
