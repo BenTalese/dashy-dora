@@ -18,7 +18,7 @@ Status key: ✅ done-clean · ➗ done-with-carve-outs · 🟡 active/in-progres
 
 ## Where we are right now
 
-**Dora 1.0.0 is deployed to Altair (Dora and the companion), and 14 follow-ups are open.** A full code review on 2027-01-02 found serious problems in backup and restore, recipe import matching and the recipe page's save ([report](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md)). All of it is fixed on `main`, uncommitted, apart from one download check (FU-1038). On 11-06 (night) your decisions closed the last nine (FU-636 got built: Settings → Nutrition links USDA's downloads page), and the five companion debts (FU-886/887/891/924/960) were fixed in `../dora-companion`. New tonight: a **first-setup demo**. The one-time setup screen can fill Dora with sample data and sign you in as `demo`, a banner says it's a demo, and "Set up Dora" wipes it back to a fresh install. A security review of the first cut found three holes, all fixed before close.
+**Dora 1.0.0 is deployed to Altair (Dora and the companion), and 14 follow-ups are open.** A full code review on 2027-01-02 found serious problems in backup and restore, recipe import matching and the recipe page's save ([report](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md)). All of it is fixed and deployed to Altair the same day, apart from one download check (FU-1038). On 11-06 (night) your decisions closed the last nine (FU-636 got built: Settings → Nutrition links USDA's downloads page), and the five companion debts (FU-886/887/891/924/960) were fixed in `../dora-companion`. New tonight: a **first-setup demo**. The one-time setup screen can fill Dora with sample data and sign you in as `demo`, a banner says it's a demo, and "Set up Dora" wipes it back to a fresh install. A security review of the first cut found three holes, all fixed before close.
 
 **Release:** latest is 1.0.3 (2026-11-16); 1.0.2 (2026-11-14) was the first with desktop installers; 1.0.0 was the official first release (2026-11-12). Version, CHANGELOG and tag `v1.0.0` are on `main`; the old unpublished `v2.0.0` tag is gone. Published by the Release workflow.
 
@@ -75,9 +75,7 @@ Status key: ✅ done-clean · ➗ done-with-carve-outs · 🟡 active/in-progres
 
 **Total open backlog: 14 items in `DORA_FOLLOWUPS.md`.**
 
-- 🔴 **Review and commit the code review fixes.** About 300 files, nothing committed yet.
-- 🟡 **Before deploying them:** the Docker lines at the top of `DORA_VERIFY.md`. The container's start-up and health check changed and haven't been run.
-- 🟡 **After deploying:** take a new backup on Altair (older ones are incomplete) and check what its imported recipes linked to (FU-1039).
+- 🟡 **Altair's older imports (FU-1039):** recipes imported before today keep their old pantry links, and backups made before today are incomplete, so make a new one.
 - 🔴 **Your call:** may I download Piper once to pin its checksum (FU-1038)? Should restoring a backup replace the install's settings (FU-1040)?
 
 1. 🟢 **Commit the rewritten `CHANGELOG.md`** (1.0.0 release notes; the old diary is at `873a2ad9`).

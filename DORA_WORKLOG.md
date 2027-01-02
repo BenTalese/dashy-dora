@@ -41,7 +41,30 @@ next.
 
 ---
 
-## 2027-01-02 (last): **Clearing or deleting a list leaves stock levels alone (uncommitted)**
+## 2027-01-02 (last of the day): **Review fixes deployed to Altair; substitutes filled in there**
+
+**Owner:** "after fixing that, deploy to altair and push to github", then "fill out all substitute data in dora for me (on
+altair)".
+
+- **Pushed** `43bf007e` to `main` and deployed it with `deploy-dora.sh dora`. Migration `c4a8f2d6b1e3` ran. All 64 tables
+  match the copy taken just before, apart from `alembic_version`.
+- **Container tested first**, on Altair as a throwaway with a copy of the data (this laptop user can't use Docker): healthy
+  in about 8 seconds, restarted after gunicorn was killed, `docker stop` clean in 1 second. Since removed.
+- **To roll back:** image `dashy-dora-dashy_dora:before-43bf007e` and `~/dora-backups/dora-before-deploy-43bf007e.db`, both
+  on Altair.
+- **Substitutes (data only):** 349 pairs, 65 with a ratio, covering 304 of 316 stock items; there were none before. Added
+  through `AddSubstituteHandler`. Ratios use Dora's 20 ml tablespoon. Left empty: three cleaning products, Chestnuts,
+  Coffee Beans, Food colouring, Hotpot mix, Marshmallows, Nori sheets, Peppermint extract, Puff pastry, Zongzi leaves.
+- "Red bean paste" in these recipes is the spicy savoury one, so its substitutes are chilli and soybean pastes.
+
+**Checked:** health, schema and page on Altair; substitutes read back from both sides of a pair. Not looked at in a browser.
+
+**Next up:** FU-1039 (old import links on Altair), FU-1038 and FU-1040 (owner's calls), and the phone lines in
+`DORA_VERIFY.md`.
+
+---
+
+## 2027-01-02 (later still): **Clearing or deleting a list leaves stock levels alone**
 
 **Owner:** on my change that made deleting a list undo its restocks: "no i think stock levels in both situations should
 remain untouched".
@@ -55,7 +78,7 @@ remain untouched".
 
 ---
 
-## 2027-01-02 (later): **Everything the code review found is fixed, except one download (uncommitted)**
+## 2027-01-02 (later): **Everything the code review found is fixed, except one download**
 
 **Owner:** "fix all issues", after the review below.
 

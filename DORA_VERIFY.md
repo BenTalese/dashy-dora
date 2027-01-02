@@ -22,11 +22,7 @@ top-to-bottom.
 
 ---
 
-## ⚠️ Code review fixes (2027-01-02) — origin FU-1018..1037
-Docker, before the next deploy:
-- [ ] Build and start the container: `docker ps` says healthy, and `docker stop` finishes cleanly.
-- [ ] Kill gunicorn inside it: the container restarts by itself.
-
+## Code review fixes (2027-01-02) — origin FU-1018..1037
 Phone, on the installed app over https:
 - [ ] Each home-screen shortcut opens its own page (reinstall first if they look old).
 - [ ] Share a recipe page to Dora: the import opens, filled in.
