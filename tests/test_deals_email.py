@@ -24,7 +24,7 @@ from dora_api.features.deals.deals_digest import (MAX_DEALS_COMPACT,
                                                   build_deal_lines,
                                                   build_digest,
                                                   deals_ledger_key,
-                                                  format_money, is_deals_hour,
+                                                  format_money, is_deals_time,
                                                   is_send_day, subject_line)
 
 
@@ -59,10 +59,10 @@ def test__is_send_day__is_false_on_every_other_day():
     assert [d for d in range(7) if is_send_day(monday, d)] == [0]
 
 
-def test__is_deals_hour__matches_only_the_send_hour():
-    assert is_deals_hour(WEEKLY_DEALS_HOUR) is True
-    assert is_deals_hour(WEEKLY_DEALS_HOUR - 1) is False
-    assert is_deals_hour(WEEKLY_DEALS_HOUR + 1) is False
+def test__is_deals_time__from_the_send_hour_to_the_end_of_the_day():
+    assert is_deals_time(WEEKLY_DEALS_HOUR - 1) is False
+    assert is_deals_time(WEEKLY_DEALS_HOUR) is True
+    assert is_deals_time(23) is True
 
 
 # ── Ledger key ──────────────────────────────────────────────────────────

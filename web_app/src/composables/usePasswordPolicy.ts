@@ -1,4 +1,5 @@
 import { computed, ref } from 'vue';
+import { createSettingLoader } from 'src/composables/createSettingLoader';
 import AuthApiService from 'src/services/api/authApiService';
 
 // The server's password-length rule, read from `/auth/capabilities` (FU-656)
@@ -8,17 +9,13 @@ import AuthApiService from 'src/services/api/authApiService';
 // Until the answer lands the hint is blank and nothing is refused here.
 
 const minLength = ref<number | null>(null);
-let inflight: Promise<void> | null = null;
-
-function load(): void {
-    inflight ??= new AuthApiService()
-        .getCapabilitiesAsync()
-        .then((caps) => { minLength.value = caps.minPasswordLength; })
-        .catch(() => { inflight = null; });
-}
+const setting = createSettingLoader({
+    fetch: () => new AuthApiService().getCapabilitiesAsync(),
+    apply: (caps) => { minLength.value = caps.minPasswordLength; },
+});
 
 export function usePasswordPolicy() {
-    load();
+    void setting.load();
     const hint = computed(() => (minLength.value === null ? '' : `At least ${minLength.value} characters`));
     function longEnough(value: string): boolean {
         return minLength.value === null || value.length >= minLength.value;

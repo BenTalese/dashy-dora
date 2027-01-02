@@ -4,7 +4,7 @@
         <q-card-section>
             <div class="text-h6">New backup</div>
             <div class="text-caption dora-text-muted q-mt-xs">
-                Pick which sections to include. Passwords are never included.
+                Pick which sections to include. Passwords and keys are never included.
             </div>
         </q-card-section>
         <q-separator />

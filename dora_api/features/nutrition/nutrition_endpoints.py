@@ -8,8 +8,7 @@
 Status is deliberately a *read of reality* rather than a stored flag: a
 dataset is "available" iff it holds rows. The transient import phase is
 in-memory (the import runs on a daemon thread), so a server restart mid-import
-reports `idle` with whatever rows had been committed — honest, and recoverable
-by starting again.
+reports `idle` with the rows it had before: the swap is one transaction.
 """
 import logging
 
@@ -17,7 +16,7 @@ from flask import request
 from pydantic import BaseModel, ConfigDict, Field
 
 from dora_api.features.app_settings.access import get_or_create_app_setting
-from dora_api.features.nutrition.lookup import resolve_food, search_foods
+from dora_api.features.nutrition.lookup import FoodServiceError, resolve_food, search_foods
 from dora_api.features.nutrition.nutrients import NUTRIENT_ATTRS
 from dora_api.features.nutrition.dataset_import import (
     FDC_DOWNLOADS_PAGE, dataset_label, default_url, start_import, state_for,
@@ -32,7 +31,7 @@ from dora_api.domain.entities.stock_item import StockItem
 from dora_api.persistence.field import EntityField
 from dora_api.features.routers import NUTRITION_ROUTER
 from dora_api.features.auth.admin_gate import require_admin
-from dora_api.infrastructure.api_response import bad_request, ok
+from dora_api.infrastructure.api_response import bad_request, business_rule_violation, ok
 from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.utils import get_request_body
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
@@ -118,6 +117,7 @@ def _source_payload():
                 "rows_done": state.rows_done,
                 "foods": state.foods,
                 "portions": state.portions,
+                "unlinked_items": state.unlinked_items,
                 "needs_reimport": _imported_before_categories(repository, status.id, status.food_count),
             })
         sources.append(entry)
@@ -161,11 +161,16 @@ def resolve_food_endpoint():
 
     _Repository = SqlAlchemyRepository()
     _Setting = get_or_create_app_setting(_Repository)
-    _Food = resolve_food(_Repository, _Setting, _Source, _Ref)
-    if _Food is None:
-        return bad_request(
-            "That food couldn't be fetched from its source."
+    _SourceLabel = NUTRITION_SOURCE_LABELS.get(_Source, _Source)
+    try:
+        _Food = resolve_food(_Repository, _Setting, _Source, _Ref)
+    except FoodServiceError as exc:
+        _LOGGER.warning("%s didn't answer for food %s: %s", _SourceLabel, _Ref, exc)
+        return business_rule_violation(
+            f"{_SourceLabel} isn't answering right now. Try again in a minute."
         )
+    if _Food is None:
+        return business_rule_violation(f"Couldn't get that food from {_SourceLabel}.")
     return ok({
         "id": str(_Food.id),
         "source": _Food.source,

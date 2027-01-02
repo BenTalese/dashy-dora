@@ -1,4 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
+import { createLatestLoad } from 'src/helpers/latestLoad';
 import type { StockGroup } from 'src/models/stockGroup';
 import StockGroupApiService from 'src/services/api/stockGroupApiService';
 import type { Ref } from 'vue';
@@ -11,37 +12,33 @@ const api = new StockGroupApiService();
  *  their own). Writes go through here so the cache is marked stale. */
 export const useStockGroupStore = defineStore('stockGroup', () => {
     const stockGroups: Ref<StockGroup[]> = ref([]);
-    let hydrated = false;
-    let inflight: Promise<void> | null = null;
-
-    const refreshAsync = (): Promise<void> =>
-        api.getAllAsync().then((groups) => {
-            stockGroups.value = groups;
-            hydrated = true;
-        });
+    const list = createLatestLoad(() => api.getAllAsync(), (groups) => { stockGroups.value = groups; });
+    const refreshAsync = list.refreshAsync;
 
     /** R-016 — lazy hydration; concurrent first loads share one request. */
-    const ensureLoadedAsync = (): Promise<void> => {
-        if (hydrated) return Promise.resolve();
-        inflight ??= refreshAsync().finally(() => { inflight = null; });
-        return inflight;
-    };
+    const ensureLoadedAsync = list.ensureLoadedAsync;
 
     const createAsync = async (name: string) => {
         const created = await api.createAsync({ name });
-        hydrated = false;
+        list.invalidate();
         return created;
     };
 
     const renameAsync = async (id: string, name: string) => {
         await api.updateAsync(id, { name });
-        hydrated = false;
+        list.invalidate();
     };
 
     const deleteAsync = async (id: string) => {
         const result = await api.deleteAsync(id);
-        hydrated = false;
+        list.invalidate();
         return result;
+    };
+
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        list.reset();
+        stockGroups.value = [];
     };
 
     return {
@@ -51,6 +48,7 @@ export const useStockGroupStore = defineStore('stockGroup', () => {
         createAsync,
         renameAsync,
         deleteAsync,
+        reset,
     };
 });
 

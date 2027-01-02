@@ -181,7 +181,8 @@ def _unit_price_map(repository, stock_item_ids: list) -> tuple[dict, dict]:
         .where(
             link_table.c.stock_item_id.in_(stock_item_ids),
             product_table.c.is_active.is_(True),
-            offer_table.c.price_now.isnot(None),
+            # An ingested product with no price yet carries a 0.00 placeholder.
+            offer_table.c.price_now > 0,
         )
         .group_by(
             link_table.c.stock_item_id,

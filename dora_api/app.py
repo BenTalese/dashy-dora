@@ -133,14 +133,21 @@ config_manager.get_data_dir().mkdir(parents=True, exist_ok=True)
 db.init_app(app)
 
 
+def _unicode_lower(value):
+    return value.lower() if isinstance(value, str) else value
+
+
 # SQLite does not enforce foreign-key constraints (including ON DELETE
-# cascades) unless this PRAGMA is set per connection.
+# cascades) unless this PRAGMA is set per connection, and its own lower() only
+# knows A to Z: "Émile" stayed "Émile" and never matched Python's "émile".
+# Postgres needs neither.
 @event.listens_for(Engine, "connect")
-def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record):
+def _configure_sqlite_connection(dbapi_connection, _connection_record):
     if dbapi_connection.__class__.__module__.startswith("sqlite3"):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
+        dbapi_connection.create_function("lower", 1, _unicode_lower, deterministic=True)
 
 from dora_api.persistence.table_mappings import \
     configure_mappings  # noqa: E402

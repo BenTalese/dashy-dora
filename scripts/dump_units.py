@@ -240,9 +240,13 @@ def _emit_unit_word_lists() -> str:
         + "]);",
         "",
         "/** Units a quantity is counted in — scaling rounds these to whole numbers.",
-        " *  Singular forms; `isCountableUnit` also accepts the plural. */",
+        " *  Singular forms plus the irregular plurals; `isCountableUnit` also accepts",
+        " *  a regular plural. */",
         "export const COUNTABLE_UNITS: ReadonlySet<string> = new Set(["
-        + ", ".join(_ts_string(u) for u in sorted(units.COUNTABLE_UNITS))
+        + ", ".join(_ts_string(u) for u in sorted(units.COUNTABLE_UNITS | {
+            plural for plural, word in units.IRREGULAR_UNIT_PLURALS.items()
+            if word in units.COUNTABLE_UNITS
+        }))
         + "]);",
         "",
         "/** Cooking words the ingredient picker offers beside the table units. */",

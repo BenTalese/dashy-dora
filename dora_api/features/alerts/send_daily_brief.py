@@ -1,6 +1,6 @@
 """Daily-brief push job (owner call, 2026-08-17).
 
-One push per opted-in user per day, at `DAILY_BRIEF_HOUR` **household-local**,
+One push per opted-in user per day, from `DAILY_BRIEF_HOUR` **household-local**,
 summarising tomorrow's meals and any shopping day that's due. The content is
 assembled by `features/meal_plans/daily_brief.py`; this module owns only
 *when* and *whether* it goes out.
@@ -28,8 +28,9 @@ instead of at the next restart.
 
 Dedup rides the existing `AlertInteraction` ledger under a date-discriminated
 key, the same trick `no_planned_meals` uses with its ISO-week label: one row
-per (user, date), so an extra scheduler tick inside the brief hour — a restart,
-a clock adjustment, a slow previous run — can't double-send.
+per (user, date), written once a device took the brief. Every hourly run from
+`DAILY_BRIEF_HOUR` to `DAILY_BRIEF_LAST_HOUR` picks up whoever has no row yet,
+so a failed send gets another try that evening and nobody gets two.
 """
 from __future__ import annotations
 
@@ -38,15 +39,15 @@ from datetime import datetime, timezone
 from typing import Callable, List
 from uuid import UUID
 
-from dora_api.app import app
-from dora_api.domain.entities.alert_interaction import AlertInteraction
+from dora_api.app import app, db
 from dora_api.domain.entities.push_subscription import PushSubscription
 from dora_api.domain.entities.user import User
 from dora_api.features.meal_plans.daily_brief import (BuildDailyBriefHandler,
-                                                      is_brief_hour)
+                                                      is_brief_time)
 from dora_api.features.app_settings.clock import household_timezone
-from dora_api.infrastructure.push_sender import (PushGoneError, is_configured,
-                                                 send_push)
+from dora_api.features.alerts._delivery import mark_sent, push_to_devices
+from dora_api.features.alerts.alert_key import DAILY_BRIEF_KEY_PREFIX
+from dora_api.infrastructure.push_sender import is_configured, send_push
 from dora_api.persistence.field import EntityField
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from dora_api.features.alerts import _ledger as ledger
@@ -59,6 +60,8 @@ _LOGGER = logging.getLogger(__name__)
 # fill a gap, remember tomorrow is the shop. A morning brief was considered
 # and rejected: by 9am it's too late to take the chicken out.
 DAILY_BRIEF_HOUR = 19
+# The last hour a retry may still buzz a phone.
+DAILY_BRIEF_LAST_HOUR = 21
 
 
 def send_daily_brief(
@@ -85,7 +88,7 @@ def send_daily_brief(
 
             repository = SqlAlchemyRepository()
             local_now = now.astimezone(household_timezone(repository))
-            if not is_brief_hour(local_now.hour, DAILY_BRIEF_HOUR):
+            if not is_brief_time(local_now.hour, DAILY_BRIEF_HOUR, DAILY_BRIEF_LAST_HOUR):
                 return 0
             # Already the household-local date, by construction — converting
             # `now` into that zone is exactly what `household_today` does.
@@ -104,6 +107,7 @@ def send_daily_brief(
                         repository, user.id, subs, today, now, _send_push,
                     )
                 except Exception as exc:  # noqa: BLE001
+                    db.session.rollback()
                     _LOGGER.warning("daily_brief: user %s failed: %s", user.id, exc)
             if sent:
                 _LOGGER.info(
@@ -129,7 +133,7 @@ def brief_ledger_key(today) -> str:
     """`AlertInteraction.alert_key` for a given household date. Date-scoped so
     yesterday's row never suppresses today's brief, and so the ledger reads
     as an audit trail of which evenings actually sent."""
-    return f"meal:daily_brief:{today.isoformat()}"
+    return f"{DAILY_BRIEF_KEY_PREFIX}{today.isoformat()}"
 
 
 def _process_user(
@@ -147,9 +151,8 @@ def _process_user(
 
     brief = BuildDailyBriefHandler(repository).handle(user_id=user_id, today=today)
     if brief.is_empty:
-        # Nothing to say. Deliberately does NOT stamp the ledger — if the
-        # user adds tomorrow's dinner at 19:20 the brief has genuinely
-        # changed, and the next tick within the hour should send it.
+        # Nothing to say, so nothing to mark: if the user adds tomorrow's
+        # dinner at 19:50, the next run this evening sends it.
         return 0
 
     payload = {
@@ -164,41 +167,8 @@ def _process_user(
         "url": brief.url,
     }
 
-    sent_count = 0
-    for sub in list(subscriptions):
-        try:
-            sender(
-                endpoint=sub.endpoint,
-                p256dh=sub.p256dh,
-                auth=sub.auth,
-                payload=payload,
-            )
-            sub.last_seen_at = now
-            sent_count += 1
-        except PushGoneError:
-            _LOGGER.info(
-                "daily_brief: pruning gone subscription %s (user=%s)",
-                sub.endpoint[:80], user_id,
-            )
-            repository.remove(sub)
-        except Exception as exc:  # noqa: BLE001
-            # Transient — leave the row and retry on the next tick. Only
-            # stamp the ledger if at least one device took it, so a total
-            # send failure re-attempts rather than silently burning the day.
-            _LOGGER.warning(
-                "daily_brief: send failed for user=%s endpoint=%s: %s",
-                user_id, sub.endpoint[:80], exc,
-            )
-
-    if sent_count > 0:
-        if existing is None:
-            repository.add(AlertInteraction(
-                user_id=user_id,
-                alert_key=key,
-                created_at=now,
-                last_pushed_at=now,
-            ))
-        else:
-            existing.last_pushed_at = now
+    sent_count = push_to_devices(repository, subscriptions, payload, now, sender)
+    if sent_count:
+        mark_sent(repository, user_id, key, existing, now)
     repository.save_changes()
     return sent_count

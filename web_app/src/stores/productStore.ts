@@ -3,6 +3,7 @@ import type { Product } from 'src/models/product';
 import type { UpdateProductCommand } from 'src/services/api/productApiService';
 import ProductApiService from 'src/services/api/productApiService';
 import { useFeatureFlags } from 'src/composables/useFeatureFlags';
+import { createLatestLoad } from 'src/helpers/latestLoad';
 import { useRecipeStore } from 'src/stores/recipeStore';
 import { readonly, ref } from 'vue';
 
@@ -18,26 +19,21 @@ export const useProductStore = defineStore('product', () => {
     // `productStore.products.value` before the first hydration get a stable
     // empty array instead of an "is it undefined yet?" tri-state.
     const products = ref<Product[]>([]);
-    let hydrated = false;
-    let inflight: Promise<void> | null = null;
-
-    const getProductsAsync = (): Promise<void> =>
-        productApiService.getAllPagesAsync().then((items) => {
-            products.value = items;
-            hydrated = true;
-        });
+    const list = createLatestLoad(
+        () => productApiService.getAllPagesAsync(),
+        (items) => { products.value = items; },
+    );
+    const getProductsAsync = list.refreshAsync;
 
     /** R-016 — lazy hydration. See sibling stores. */
-    const ensureLoadedAsync = (): Promise<void> => {
-        if (hydrated) return Promise.resolve();
-        inflight ??= getProductsAsync().finally(() => { inflight = null; });
-        return inflight;
-    };
+    const ensureLoadedAsync = list.ensureLoadedAsync;
 
     // Mutations refresh the product list only (R-074): a link change also
     // touches stock items, which the caller refreshes in its own store.
-    const updateProductAsync = (command: UpdateProductCommand): Promise<void> =>
-        productApiService.updateAsync(command).then(() => getProductsAsync());
+    const updateProductAsync = async (command: UpdateProductCommand): Promise<void> => {
+        await productApiService.updateAsync(command);
+        await list.refreshAfterWriteAsync();
+    };
 
     /** Deleting a product drops its price history, which moves recipe costs,
      *  and the `products` feature flag is data-presence (any product at all),
@@ -50,12 +46,18 @@ export const useProductStore = defineStore('product', () => {
         } finally {
             useRecipeStore().invalidateRecipes();
             void useFeatureFlags().refresh();
-            await getProductsAsync();
+            await list.refreshAfterWriteAsync();
         }
     };
 
     const deleteProductAsync = (productId: string): Promise<void> =>
         deleteProductsAsync([productId]);
+
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        list.reset();
+        products.value = [];
+    };
 
     return {
         products: readonly(products),
@@ -64,6 +66,7 @@ export const useProductStore = defineStore('product', () => {
         updateProductAsync,
         deleteProductAsync,
         deleteProductsAsync,
+        reset,
     };
 });
 

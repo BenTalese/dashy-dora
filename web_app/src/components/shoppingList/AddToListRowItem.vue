@@ -1,5 +1,5 @@
 <template>
-    <q-item clickable v-ripple @click="emit('toggle')">
+    <q-item clickable v-ripple role="listitem" @click="emit('toggle')">
         <q-item-section avatar>
             <q-checkbox
                 :model-value="checked"

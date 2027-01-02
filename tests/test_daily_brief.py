@@ -17,11 +17,12 @@ from datetime import date
 from dora_api.domain.entities.meal_slot import MealSlot
 from dora_api.features.alerts.get_alerts import AlertDto
 from dora_api.features.alerts.send_daily_brief import (DAILY_BRIEF_HOUR,
+                                                       DAILY_BRIEF_LAST_HOUR,
                                                        brief_ledger_key)
 from dora_api.features.meal_plans.daily_brief import (MAX_NAMED_MEALS,
                                                       format_meal_line,
                                                       format_shopping_line,
-                                                      is_brief_hour,
+                                                      is_brief_time,
                                                       slot_order_map)
 
 
@@ -155,10 +156,9 @@ def test__shopping_line__several__summarises_with_a_plural():
 
 # ── Send-hour gate ──────────────────────────────────────────────────────
 
-def test__is_brief_hour__only_the_configured_hour():
-    assert is_brief_hour(DAILY_BRIEF_HOUR, DAILY_BRIEF_HOUR) is True
-    assert is_brief_hour(DAILY_BRIEF_HOUR - 1, DAILY_BRIEF_HOUR) is False
-    assert is_brief_hour(DAILY_BRIEF_HOUR + 1, DAILY_BRIEF_HOUR) is False
+def test__is_brief_time__from_the_brief_hour_to_the_last_retry():
+    sending = [h for h in range(24) if is_brief_time(h, DAILY_BRIEF_HOUR, DAILY_BRIEF_LAST_HOUR)]
+    assert sending == [19, 20, 21]
 
 
 def test__brief_hour_is_evening():

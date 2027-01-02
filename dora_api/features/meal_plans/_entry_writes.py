@@ -15,6 +15,7 @@ from dora_api.domain.entities.meal_plan_entry import MealPlanEntry
 from dora_api.domain.entities.recipe import Recipe
 from dora_api.features.meal_plans.cook_batch_grouping import (
     group_by_cook_key, validate_cook_groups)
+from dora_api.features.meal_plans.plan_dates import PlanDate
 from dora_api.features.meal_slots.slot_validation import (find_invalid_slot,
                                                           invalid_slot_message)
 from dora_api.infrastructure.api_response import (bad_request,
@@ -29,7 +30,7 @@ class MealPlanEntryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     recipe_id: UUID
-    scheduled_for: date
+    scheduled_for: PlanDate
     servings: int = Field(default = 1, ge = 1)
     slot: str = Field(min_length = 1, max_length = 50)
     # PROPOSAL_MEAL_PLANS_PART_2 — optional transient grouping token. Entries

@@ -1,4 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
+import { createLatestLoad } from 'src/helpers/latestLoad';
 import type { MealSlot } from 'src/models/mealSlot';
 import MealSlotApiService, {
     type ReorderMealSlotsCommand,
@@ -37,32 +38,23 @@ export const useMealSlotStore = defineStore('mealSlot', () => {
     const slotNamesOrDefault = computed<string[]>(() =>
         (mealSlotNames.value.length > 0 ? mealSlotNames.value : [...DEFAULT_MEAL_SLOTS]));
 
-    let hydrated = false;
-    let inflight: Promise<void> | null = null;
-
-    const getMealSlotsAsync = async () => {
-        mealSlots.value = await mealSlotApi.getAllAsync();
-        hydrated = true;
-    };
+    const list = createLatestLoad(() => mealSlotApi.getAllAsync(), (slots) => { mealSlots.value = slots; });
+    const getMealSlotsAsync = list.refreshAsync;
 
     /** R-016 — lazy hydration. Meal slots are household reference data, so
      *  cached readers can short-circuit on second visits. Every mutation below
      *  re-fetches, so the cache can only ever be stale between a write landing
      *  and its refresh resolving. */
-    const ensureLoadedAsync = (): Promise<void> => {
-        if (hydrated) return Promise.resolve();
-        inflight ??= getMealSlotsAsync().finally(() => { inflight = null; });
-        return inflight;
-    };
+    const ensureLoadedAsync = list.ensureLoadedAsync;
 
     const createAsync = async (name: string): Promise<void> => {
         await mealSlotApi.createAsync({ name });
-        await getMealSlotsAsync();
+        await list.refreshAfterWriteAsync();
     };
 
     const renameAsync = async (id: string, name: string): Promise<void> => {
         await mealSlotApi.updateAsync(id, { name });
-        await getMealSlotsAsync();
+        await list.refreshAfterWriteAsync();
     };
 
     /** Deleting a slot is NOT a cascade — meal-plan entries and recipe
@@ -71,13 +63,19 @@ export const useMealSlotStore = defineStore('mealSlot', () => {
      *  say so. */
     const removeAsync = async (id: string): Promise<{ entries_affected: number }> => {
         const result = await mealSlotApi.deleteAsync(id);
-        await getMealSlotsAsync();
+        await list.refreshAfterWriteAsync();
         return result;
     };
 
     const reorderAsync = async (command: ReorderMealSlotsCommand): Promise<void> => {
         await mealSlotApi.reorderAsync(command);
-        await getMealSlotsAsync();
+        await list.refreshAfterWriteAsync();
+    };
+
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        list.reset();
+        mealSlots.value = [];
     };
 
     return {
@@ -90,6 +88,7 @@ export const useMealSlotStore = defineStore('mealSlot', () => {
         renameAsync,
         removeAsync,
         reorderAsync,
+        reset,
     };
 });
 

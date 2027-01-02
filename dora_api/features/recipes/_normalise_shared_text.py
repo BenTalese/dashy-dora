@@ -92,6 +92,10 @@ _NAME_THEN_AMOUNT_RE = re.compile(rf"^(?P<name>.*?[^\s:]) ?\s*:?\s*{_AMOUNT}(?P<
 _AMOUNT_THEN_NAME_RE = re.compile(rf"^{_AMOUNT}\s*(?P<name>[^\d\s].*?)(?P<tail>)$", re.I)
 
 
+# A comma inside a number ("1,000 g") doesn't separate anything.
+_LIST_COMMA = r"(?:(?<!\d),|,(?!\d))"
+
+
 def normalise_shared_text(text: str) -> str:
     """The caption or page, rewritten line by line into the parser's shape."""
     title = _REDNOTE_TITLE_RE.search(text)
@@ -165,7 +169,7 @@ def _meta_line(line: str) -> str:
 
 def _ingredient_lines(line: str, *, inline: bool = False) -> list[str]:
     if CJK_RE.search(line):
-        parts = [p.strip() for p in re.split(r"[、，；;,]", line) if p.strip()]
+        parts = [p.strip() for p in re.split(rf"[、，；;]|{_LIST_COMMA}", line) if p.strip()]
         # "番茄 2个(切块，去皮)" is one ingredient with a comma in its note.
         if "(" in line or any(len(p) > 16 for p in parts):
             parts = [line]
@@ -173,7 +177,8 @@ def _ingredient_lines(line: str, *, inline: bool = False) -> list[str]:
     if inline:
         # A comma before a number starts the next ingredient; "1 onion,
         # chopped" keeps its comma. With no numbers at all, every comma counts.
-        splitter = r"\s*[,;]\s*(?=[\d½¼¾⅓⅔⅛⅜⅝⅞])" if re.search(r"[\d½¼¾⅓⅔⅛⅜⅝⅞]", line) else r"\s*[,;]\s*"
+        splitter = (rf"\s*(?:{_LIST_COMMA}|;)\s*(?=[\d½¼¾⅓⅔⅛⅜⅝⅞])"
+                    if re.search(r"[\d½¼¾⅓⅔⅛⅜⅝⅞]", line) else r"\s*[,;]\s*")
         return [p.strip() for p in re.split(splitter, line) if p.strip()]
     return [line]
 

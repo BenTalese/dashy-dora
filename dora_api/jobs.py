@@ -1,8 +1,10 @@
-"""The in-process scheduled jobs, as a table.
+"""The in-process scheduled jobs, as a table, and the scheduler that runs them.
 
 `bootstrap()` used to wire these inline — 80 lines and six function-level
 imports (finalisation 19-R19). Listing them here as data means the boot log
-can print the table (FU-720's cheapest shape) and a new job is one row.
+can print the table (FU-720's cheapest shape) and a new job is one row. The
+server (`startup.py`) and the desktop app (`desktop_app.py`) both start it
+through `start_scheduler`.
 
 Single-worker contract: the scheduler runs in exactly one process (see
 `gunicorn.conf.py`), so every job fires once. The household-local jobs are
@@ -17,8 +19,9 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
-from apscheduler.schedulers.base import BaseScheduler
+from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
@@ -42,6 +45,7 @@ class Job:
     func: Callable[[], object]
     trigger: BaseTrigger
     why: str
+    cleanup: bool = False
 
 
 # Minutes are staggered on purpose: :00 audit prune (03:00), :30 snooze prune
@@ -49,15 +53,15 @@ class Job:
 # brief, :15 deals email.
 JOBS: tuple[Job, ...] = (
     Job("audit_retention", prune_audit_events, CronTrigger(hour=3, minute=0),
-        "nightly audit-log retention sweep, clear of the household-evening sends"),
+        "nightly audit-log retention sweep, clear of the household-evening sends", cleanup=True),
     Job("suggestions_snooze_cleanup", prune_expired_snoozes, CronTrigger(hour=3, minute=30),
-        "daily prune of elapsed suggestion snoozes (off the read path, FU-513)"),
+        "daily prune of elapsed suggestion snoozes (off the read path, FU-513)", cleanup=True),
     Job("alert_interactions_cleanup", prune_alert_interactions, CronTrigger(hour=3, minute=45),
-        "daily prune of snooze/dismiss rows for alert episodes that have ended (FU-916)"),
+        "daily prune of snooze/dismiss rows for alert episodes that have ended (FU-916)", cleanup=True),
     Job("alerts_push", send_alerts_push, CronTrigger(minute=30),
         "hourly alerts web-push; self-gates without VAPID"),
     Job("daily_brief", send_daily_brief, CronTrigger(minute=45),
-        "hourly, lands at 19:00 household time; self-gates without VAPID"),
+        "hourly, lands from 19:00 household time; self-gates without VAPID"),
     Job("deals_email", send_deals_email, CronTrigger(minute=15),
         "hourly, per-subscriber household-local weekday; self-gates without SMTP (FU-789)"),
 )
@@ -77,17 +81,30 @@ def demo_reset_job() -> Job | None:
                f"demo showcase reset every {minutes} min")
 
 
-def register_jobs(scheduler: BaseScheduler) -> list[Job]:
-    """Add every job to `scheduler` and log the table once so a boot log
-    shows what will fire and when."""
+def start_scheduler(cleanup_now: bool = False) -> BackgroundScheduler:
+    """Start every job and log the table once, so a boot log shows what will
+    fire and when. The caller shuts the returned scheduler down.
+
+    `cleanup_now` also runs the nightly clean-ups straight away, for a desktop
+    that is switched off at 3am."""
+    scheduler = BackgroundScheduler()
     jobs = list(JOBS)
     demo = demo_reset_job()
     if demo is not None:
         jobs.append(demo)
     for job in jobs:
-        scheduler.add_job(job.func, job.trigger, id=job.id, replace_existing=True)
+        # Late is fine, once: a laptop that slept through a run catches up when
+        # it wakes. The sends check the household clock themselves.
+        scheduler.add_job(
+            job.func, job.trigger, id=job.id, misfire_grace_time=None, coalesce=True,
+        )
+    scheduler.start()
+    if cleanup_now:
+        for job in jobs:
+            if job.cleanup:
+                scheduler.modify_job(job.id, next_run_time=datetime.now(timezone.utc))
     _LOGGER.info(
         "Scheduled %d job(s): %s", len(jobs),
         "; ".join(f"{job.id} [{job.trigger}]" for job in jobs),
     )
-    return jobs
+    return scheduler

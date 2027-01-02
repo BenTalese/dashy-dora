@@ -56,6 +56,7 @@ from dora_api.persistence.field import EntityField
 from dora_api.features.app_settings.access import get_or_create_app_setting
 from dora_api.features.app_settings.clock import household_timezone, household_today
 from dora_api.features.help.help_corpus import search_help
+from dora_api.features.recipes.ingredient_exclusion import exclusion_pattern, ingredient_mentions
 from dora_api.persistence.aware import as_utc
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 
@@ -63,7 +64,18 @@ _LOGGER = logging.getLogger(__name__)
 
 # Cap rows handed back to the model. A small model's context is precious and
 # the user doesn't want a wall of text — summaries beat exhaustive dumps.
+# A tool returns every row; `rows_for_model` does the cutting, so the total is
+# never counted from a cut list. Only a list nested inside a row is cut here.
 _MAX_ROWS = 25
+
+
+def rows_for_model(rows: list[dict]) -> list[dict] | dict[str, Any]:
+    """What the model sees of a tool's rows: the first few, and how many there
+    really are."""
+    if len(rows) <= 1:
+        return rows
+    shown = rows[:_MAX_ROWS]
+    return {"total_rows": len(rows), "rows_shown": len(shown), "rows": shown}
 
 # When a name lookup finds multiple matches, we don't drown the user (or
 # the model) in options. Above this we say "be more specific" rather than
@@ -91,8 +103,8 @@ TOOL_SCHEMAS: list[dict] = [
             "description": (
                 "Look up the pantry/stock items the user is currently tracking, "
                 "e.g. 'what's low?', 'do I have milk?', 'what's expiring?', "
-                "'how many items do I have?'. Call with no arguments to return "
-                "everything (for counting or listing). Do NOT use for questions "
+                "'how many items do I have?'. Call with no arguments to cover "
+                "everything; `total_rows` is the count. Do NOT use for questions "
                 "about how to use the app."
             ),
             "parameters": {
@@ -193,10 +205,10 @@ TOOL_SCHEMAS: list[dict] = [
                         "type": "array",
                         "items": {"type": "string"},
                         "description": (
-                            "Recipe must not have an ingredient whose stock-item "
-                            "name contains any of these substrings (case-"
-                            "insensitive). Use for 'free from egg', 'without "
-                            "mushrooms', etc."
+                            "Recipe must not have an ingredient that mentions any "
+                            "of these (case-insensitive), whether or not it is "
+                            "linked to a pantry item. Use for 'free from egg', "
+                            "'without mushrooms', etc."
                         ),
                     },
                 },
@@ -1045,8 +1057,20 @@ def search_stock(args: dict) -> list[dict]:
             "is_essential": bool(item.is_essential),
             "is_open": bool(item.is_open),
         }
-        for item in items[:_MAX_ROWS]
+        for item in items
     ]
+
+
+def _priced_offer(product: Product) -> ProductOffer | None:
+    """The product's offer, or None without a real price: an ingested product
+    with no price yet carries a 0.00 placeholder."""
+    offer = product.current_offer
+    return offer if offer is not None and (offer.price_now or 0) > 0 else None
+
+
+def _on_special() -> BoolOperation:
+    price_now = EntityField(ProductOffer, ProductOffer.Fields.PRICE_NOW)
+    return price_now.gt(0) & price_now.lt(EntityField(ProductOffer, ProductOffer.Fields.PRICE_WAS))
 
 
 def search_products(args: dict) -> list[dict]:
@@ -1067,25 +1091,22 @@ def search_products(args: dict) -> list[dict]:
     if args.get("store_name"):
         conditions.append(EntityField(Store, Store.Fields.NAME).contains(str(args["store_name"])))
     if _truthy(args.get("on_special_only")):
-        conditions.append(
-            EntityField(ProductOffer, ProductOffer.Fields.PRICE_NOW).lt(
-                EntityField(ProductOffer, ProductOffer.Fields.PRICE_WAS)
-            )
-        )
+        conditions.append(_on_special())
 
     products: list[Product] = query.all(_combine_and(conditions))
-    return [
-        {
+    rows = []
+    for product in products:
+        offer = _priced_offer(product)
+        rows.append({
             "name": product.name,
             "brand": product.brand,
             "store": product.store.name if product.store else None,
             "size": product.size,
-            "price_now": product.current_offer.price_now if product.current_offer else None,
-            "price_was": product.current_offer.price_was if product.current_offer else None,
+            "price_now": offer.price_now if offer else None,
+            "price_was": offer.price_was if offer else None,
             "web_url": product.web_url,
-        }
-        for product in products[:_MAX_ROWS]
-    ]
+        })
+    return rows
 
 
 def search_recipes(args: dict) -> list[dict]:
@@ -1135,7 +1156,7 @@ def search_recipes(args: dict) -> list[dict]:
             "servings": recipe.servings,
             "is_favourite": bool(recipe.is_favourite),
         }
-        for recipe in recipes[:_MAX_ROWS]
+        for recipe in recipes
     ]
 
 
@@ -1238,7 +1259,7 @@ def suggest_recipes(args: dict) -> list[dict]:
 
     tags_include = _coerce_list(args.get("tags_include"))
     tags_exclude = _coerce_list(args.get("tags_exclude"))
-    ingredient_exclude = [s.lower() for s in _coerce_list(args.get("ingredient_exclude"))]
+    ingredient_exclude = exclusion_pattern(_coerce_list(args.get("ingredient_exclude")))
 
     if tags_include or tags_exclude or ingredient_exclude:
         allowed: set[UUID] = {r.id for r in repo.get(Recipe).all()}
@@ -1263,16 +1284,11 @@ def suggest_recipes(args: dict) -> list[dict]:
     if cuisine_arg:
         recipes = [r for r in recipes if r.cuisine and cuisine_arg in r.cuisine.name.lower()]
 
-    # If the user excluded ingredients, drop recipes that contain any
-    # matching ingredient name (case-insensitive substring).
     if ingredient_exclude:
         recipes = [
             r for r in recipes
             if not any(
-                term in (ing.stock_item.name or "").lower()
-                for ing in (r.ingredients or [])
-                if ing.stock_item is not None
-                for term in ingredient_exclude
+                ingredient_mentions(ing, ingredient_exclude) for ing in (r.ingredients or [])
             )
         ]
 
@@ -1307,10 +1323,9 @@ def suggest_recipes(args: dict) -> list[dict]:
         rows.sort(key=lambda r: (r["is_favourite"], r["_coverage"]), reverse=True)
 
     # Drop the internal sort key before handing rows to the model.
-    trimmed = rows[:_MAX_ROWS]
-    for row in trimmed:
+    for row in rows:
         row.pop("_coverage", None)
-    return trimmed
+    return rows
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -1331,6 +1346,12 @@ def app_help(args: dict) -> list[dict]:
     """11-D1: the Help guides that answer a how-to question, from the same
     copy the Help pages render."""
     return search_help(str(args.get("topic") or ""))
+
+
+def _round_result(value: float) -> float:
+    """Three decimals, or three significant figures below 1, so a small answer
+    (1 mg in kg) isn't rounded to nothing."""
+    return round(value, 3) if abs(value) >= 1 else float(f"{value:.3g}")
 
 
 def convert_measurement(args: dict) -> list[dict]:
@@ -1392,7 +1413,7 @@ def convert_measurement(args: dict) -> list[dict]:
         result = _units.convert(amount, from_unit, to_unit)
         if result is None:
             return [{"error": f"can't convert {from_unit} to {to_unit}"}]
-        return [{"amount": amount, "from_unit": from_unit, "to_unit": to_unit, "result": round(result, 3)}]
+        return [{"amount": amount, "from_unit": from_unit, "to_unit": to_unit, "result": _round_result(result)}]
 
     # Cross-dimension mass↔volume needs an ingredient density.
     if {src.dimension, dst.dimension} == {_units.MASS, _units.VOLUME}:
@@ -1408,7 +1429,7 @@ def convert_measurement(args: dict) -> list[dict]:
         return [{
             "amount": amount, "from_unit": from_unit, "to_unit": to_unit,
             "ingredient": ingredient, "density_g_per_ml": density,
-            "result": round(result, 3),
+            "result": _round_result(result),
         }]
 
     return [{"error": f"can't convert {src.dimension} to {dst.dimension}"}]
@@ -1470,7 +1491,7 @@ def whats_expiring(args: dict) -> list[dict]:
             "stock_level": item.stock_level.name if item.stock_level else None,
         })
     rows.sort(key=lambda r: r["days_until_expiry"])
-    return rows[:_MAX_ROWS]
+    return rows
 
 
 # ── Deals (specials) ─────────────────────────────────────────────────────
@@ -1485,10 +1506,7 @@ def find_deals(args: dict) -> list[dict]:
     conditions: list[BoolOperation] = [
         EntityField(Product, Product.Fields.IS_ACTIVE).eq(True),
         EntityField(Product, Product.Fields.IS_AVAILABLE).eq(True),
-        # On special = price_now < price_was (existing convention).
-        EntityField(ProductOffer, ProductOffer.Fields.PRICE_NOW).lt(
-            EntityField(ProductOffer, ProductOffer.Fields.PRICE_WAS)
-        ),
+        _on_special(),
     ]
     keyword_condition = _keyword_condition(Product, Product.Fields.NAME, args.get("keywords", ""))
     if keyword_condition is not None:
@@ -1499,8 +1517,8 @@ def find_deals(args: dict) -> list[dict]:
     products: list[Product] = query.all(_combine_and(conditions))
     rows = []
     for product in products:
-        offer = product.current_offer
-        if not offer or offer.price_now is None or offer.price_was is None:
+        offer = _priced_offer(product)
+        if offer is None or offer.price_was is None:
             continue
         savings = round(offer.price_was - offer.price_now, 2)
         rows.append({
@@ -1516,7 +1534,7 @@ def find_deals(args: dict) -> list[dict]:
         })
     # Biggest % discount first — that's what "deals" usually means.
     rows.sort(key=lambda r: r["savings_percent"], reverse=True)
-    return rows[:_MAX_ROWS]
+    return rows
 
 
 # ── Pantry health snapshot ───────────────────────────────────────────────
@@ -1580,7 +1598,7 @@ def meal_plan_for_date(args: dict) -> list[dict]:
             "meal_name": entry.recipe.name if entry.recipe else None,
             "servings": entry.servings,
         }
-        for entry in entries[:_MAX_ROWS]
+        for entry in entries
     ]
 
 
@@ -1600,7 +1618,7 @@ def meals_in_pool(_args: dict) -> list[dict]:
             "recipe_name": r.name,
             "available_meals": r.available_meals or 0,
         }
-        for r in recipes[:_MAX_ROWS]
+        for r in recipes
     ]
 
 
@@ -1620,7 +1638,7 @@ def meals_shortfall(_args: dict) -> list[dict]:
                 row.earliest_needed.isoformat() if row.earliest_needed else None
             ),
         }
-        for row in rows[:_MAX_ROWS]
+        for row in rows
     ]
 
 
@@ -1658,7 +1676,7 @@ def recipes_using_item(args: dict) -> list[dict]:
         for recipe in recipes
     ]
     matches.sort(key=lambda r: (not r["is_favourite"], r["name"]))
-    return matches[:_MAX_ROWS]
+    return matches
 
 
 
@@ -1690,7 +1708,7 @@ def get_alerts(args: dict) -> list[dict]:
     # Severity order: high first, then medium, then low.
     severity_rank = {"high": 0, "medium": 1, "low": 2}
     rows.sort(key=lambda r: severity_rank.get(r["severity"], 99))
-    return rows[:_MAX_ROWS]
+    return rows
 
 
 def stock_item_detail(args: dict) -> list[dict]:
@@ -1732,11 +1750,14 @@ def stock_item_detail(args: dict) -> list[dict]:
                 recipes_using.append(recipe.name)
                 break
 
-    # On a shopping list?
-    list_lines: list[ShoppingListLine] = repo.get(ShoppingListLine).all(
-        EntityField(ShoppingListLine, ShoppingListLine.Fields.STOCK_ITEM_ID).eq(item.id)
-    )
-    on_lists_count = len(list_lines)
+    # Finished lists are receipts: being on one isn't being on a list.
+    open_list_ids = [l.id for l in _open_lists(repo)]
+    on_lists_count = len({
+        line.shopping_list_id for line in repo.get(ShoppingListLine).all(
+            EntityField(ShoppingListLine, ShoppingListLine.Fields.STOCK_ITEM_ID).eq(item.id)
+            & EntityField(ShoppingListLine, ShoppingListLine.Fields.SHOPPING_LIST_ID).in_(open_list_ids)
+        )
+    }) if open_list_ids else 0
 
     return [{
         "name": item.name,
@@ -1751,6 +1772,7 @@ def stock_item_detail(args: dict) -> list[dict]:
             item.stock_level_last_updated.isoformat()
             if getattr(item, "stock_level_last_updated", None) else None
         ),
+        "recipes_using_item_count": len(recipes_using),
         "recipes_using_item": recipes_using[:_MAX_ROWS],
         "on_shopping_lists_count": on_lists_count,
     }]
@@ -1828,14 +1850,24 @@ def recipe_detail(args: dict) -> list[dict]:
     }]
 
 
+def _open_lists(repo: SqlAlchemyRepository) -> list[ShoppingList]:
+    return repo.get(ShoppingList).all(
+        EntityField(ShoppingList, ShoppingList.Fields.STATUS).ne(SHOPPING_LIST_STATUS_DONE)
+    )
+
+
 def shopping_list_contents(args: dict) -> list[dict]:
     repo = SqlAlchemyRepository()
     name = str(args.get("name") or "").strip()
+    active_lists = _open_lists(repo)
+    # The label, not `name`: an unnamed list goes by its date (FU-969).
+    label = list_labeller(repo)
 
     if name:
-        lists = repo.get(ShoppingList).all(
-            EntityField(ShoppingList, ShoppingList.Fields.STATUS).ne(SHOPPING_LIST_STATUS_DONE)
-            & EntityField(ShoppingList, ShoppingList.Fields.NAME).contains(name)
+        wanted = name.lower()
+        lists = (
+            [l for l in active_lists if label(l).lower() == wanted]
+            or [l for l in active_lists if wanted in label(l).lower()]
         )
         if not lists:
             return [{"query": name, "status": "not_found"}]
@@ -1843,17 +1875,14 @@ def shopping_list_contents(args: dict) -> list[dict]:
             return [{
                 "query": name,
                 "status": "ambiguous",
-                "candidates": [{"name": l.name, "status": l.status} for l in lists[:MAX_CANDIDATES]],
+                "candidates": [{"name": label(l), "status": l.status} for l in lists[:MAX_CANDIDATES]],
             }]
         shopping_list = lists[0]
     else:
         # Default to the inferred quick-add target (only when exactly one draft).
         from dora_api.features.shopping_lists.quick_add_target_resolver import \
             resolve_quick_add_target
-        active_lists = repo.get(ShoppingList).all(
-            EntityField(ShoppingList, ShoppingList.Fields.STATUS).ne(SHOPPING_LIST_STATUS_DONE)
-        )
-        outcome = resolve_quick_add_target(active_lists, list_labeller(repo))
+        outcome = resolve_quick_add_target(active_lists, label)
         if outcome.kind != "single":
             return [{"status": "no_primary" if outcome.kind == "none" else "ambiguous"}]
         target = next(
@@ -1868,7 +1897,7 @@ def shopping_list_contents(args: dict) -> list[dict]:
     )
     if not lines:
         return [{
-            "list_name": shopping_list.name,
+            "list_name": label(shopping_list),
             "status": shopping_list.status,
             "total_lines": 0,
             "ticked": 0,
@@ -1898,7 +1927,7 @@ def shopping_list_contents(args: dict) -> list[dict]:
 
     ticked = sum(1 for l in lines if l.is_ticked)
     return [{
-        "list_name": shopping_list.name,
+        "list_name": label(shopping_list),
         "status": shopping_list.status,
         "total_lines": len(lines),
         "ticked": ticked,
@@ -1958,7 +1987,7 @@ def find_location(args: dict) -> list[dict]:
         repo.get(StockItem)
         .include(StockItem.Fields.STOCK_LEVEL)
         .include(StockItem.Fields.STOCK_LOCATION)
-        .all(EntityField(StockItem, StockItem.Fields.STOCK_LOCATION_ID).in_(location_ids))
+        .all(EntityField(StockItem, "_stock_location_id").in_(location_ids))
     )
 
     # R-021 — household-tz "today" for urgency thresholds.
@@ -1990,7 +2019,7 @@ def find_location(args: dict) -> list[dict]:
                 for it in loc_items[:_MAX_ROWS]
             ],
         })
-    return rows[:_MAX_ROWS]
+    return rows
 
 
 
@@ -2429,8 +2458,8 @@ def compare_prices(args: dict) -> list[dict]:
 
     rows = []
     for p in products:
-        offer = p.current_offer
-        if not offer or offer.price_now is None:
+        offer = _priced_offer(p)
+        if offer is None:
             continue
         savings = (offer.price_was - offer.price_now) if offer.price_was else 0
         rows.append({
@@ -2521,7 +2550,8 @@ def recipe_for_occasion(args: dict) -> list[dict]:
         "occasion": occasion,
         "matched_profile": profile,
         "status": "ok",
-        "rows": rows,
+        "total_rows": len(rows),
+        "rows": rows[:_MAX_ROWS],
     }]
 
 

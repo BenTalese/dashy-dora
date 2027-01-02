@@ -24,9 +24,9 @@ export type AddToShoppingListAction = {
 };
 
 // Confirm-style actions: one summary sentence + a single Confirm/Cancel
-// button on the frontend. `status` other than 'ready' means the model is
-// asking back / not proposing; the chat just shows the summary text and
-// no action card.
+// button on the frontend. 'ambiguous' is a "Which one?": a pick goes back
+// through proposeAsync as `args` plus the candidate's id under `choice_key`.
+// The other statuses only show the summary text.
 export type ConfirmActionStatus = 'ready' | 'ambiguous' | 'not_found' | 'invalid';
 
 // Mirrors `confirm_actions.PROPOSERS` on the server, one member per key;
@@ -44,12 +44,21 @@ export type ConfirmActionType =
     | 'adjust_recipe_meals'
     | 'trim_list_to_budget';
 
+export type ChoiceCandidate = {
+    id: string;
+    name: string;
+    /** Tells two of the same name apart: a location, a cuisine. */
+    detail: string | null;
+};
+
 export type ConfirmAction = {
     type: ConfirmActionType;
     status: ConfirmActionStatus;
     summary: string;
     payload?: Record<string, unknown>;
-    candidates?: Array<Record<string, unknown>>;
+    candidates: ChoiceCandidate[];
+    args?: Record<string, unknown>;
+    choice_key?: string;
 };
 
 export type PendingAction = AddToShoppingListAction | ConfirmAction;
@@ -153,6 +162,13 @@ export default class AssistantApiService {
             shopping_list_id: shoppingListId,
             items,
         });
+
+    /** Plan an action again once a "Which one?" is answered. Writes nothing. */
+    proposeAsync = async (
+        type: ConfirmAction['type'],
+        args: Record<string, unknown>,
+    ): Promise<AssistantReply> =>
+        await this.httpClient.post<AssistantReply>('/assistant/propose', { type, args });
 
     confirmAsync = async (
         type: ConfirmAction['type'],

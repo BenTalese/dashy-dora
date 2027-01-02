@@ -897,7 +897,7 @@
                 $q.notify({
                     type: 'negative',
                     message: 'Could not create the imported recipe.',
-                    caption: err instanceof Error ? err.message : String(err),
+                    caption: toastCaption(err),
                 });
             }
         }
@@ -1088,12 +1088,13 @@
         if (shareText || shareUrl) {
             sharePrefillContent.value = shareText || shareTitle;
             sharePrefillSourceUrl.value = shareUrl;
-            importOpen.value = true;
             const cleaned = { ...route.query };
             delete cleaned.share_text;
             delete cleaned.share_title;
             delete cleaned.share_url;
-            void router.replace({ path: route.path, query: cleaned });
+            // Before the dialog opens: a route change closes an open one.
+            await router.replace({ path: route.path, query: cleaned });
+            importOpen.value = true;
         }
     });
 </script>

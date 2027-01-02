@@ -613,7 +613,7 @@
     // with the face components below — see `useShoppingListDetail` (FU-780).
     const {
         api, listId, detail, activeFace, receiptFace, hasTicks, loading, loadError,
-        baseLines, resetTrim, load, refreshDetailQuietly,
+        baseLines, resetTrim, load, refreshDetailQuietly, updateLineAsync,
         refreshAllQuietly, onAmendQuantity,
     } = provideShoppingListDetail();
     const templateApi = new ShoppingListTemplateApiService();
@@ -817,15 +817,20 @@
     }
 
     async function deleteSummary(s: ShoppingListSummary) {
+        const restoresStock = s.status !== 'done' && s.ticked_count > 0;
         const ok = await confirm({
             title: `Delete "${s.display_name}"?`,
-            message: 'This permanently removes the list and all its items.',
+            message: restoresStock
+                ? 'This permanently removes the list and all its items. '
+                    + 'Ticked items go back to their stock level from before you ticked them.'
+                : 'This permanently removes the list and all its items.',
             okLabel: 'Delete',
             destructive: true,
         });
         if (!ok) return;
         try {
             await api.deleteAsync(s.shopping_list_id);
+            if (restoresStock) void stockItemStore.refreshIfLoadedAsync().catch(() => {});
             await store.refreshAsync();
             // If we deleted the list we're currently viewing, bounce to the
             // landing — it'll pick the next sensible target.
@@ -998,7 +1003,7 @@
         if (line) line.is_ticked = value;
         if (value) recentTickStack.value.push(lineId);
         try {
-            await api.updateLineAsync(forListId, lineId, { is_ticked: value });
+            await updateLineAsync(forListId, lineId, { is_ticked: value });
             // The counts are ours to flip optimistically, but the money isn't:
             // `remaining_price` and the store breakdown are server-owned
             // aggregates (R-003), and the run face's footer puts "Remaining"
@@ -1081,7 +1086,7 @@
             const ids = [...levelChangedIds];
             levelChangedIds.clear();
             void store.refreshAsync();
-            ids.forEach((id) => { void stockItemStore.refreshItemAsync(id).catch(() => {}); });
+            ids.forEach((id) => { void stockItemStore.refreshStockItemAsync(id).catch(() => {}); });
         }, 800);
     }
 
@@ -1187,17 +1192,28 @@
     }
 
     onMounted(async () => {
-        await stockItemStore.ensureLoadedAsync();
-        // Levels power the inline StockLevelDot on shopping-list rows.
-        await stockLevelStore.ensureLoadedAsync();
-        // needed to resolve a product-only line's
-        // linked stock item for the rule-4 modal and for nested-display
-        // grouping.
-        await productStore.ensureLoadedAsync();
-        // Stores power the plan face's "where do you plan to buy this" picker.
-        await storesStore.ensureLoadedAsync();
-        await store.ensureLoadedAsync();
-        await load();
+        // The list doesn't wait for the lookups: one failing must not leave
+        // the page on its skeleton. `load` reports its own failure.
+        void load();
+        const lookups = await Promise.allSettled([
+            stockItemStore.ensureLoadedAsync(),
+            // Levels power the inline StockLevelDot on shopping-list rows.
+            stockLevelStore.ensureLoadedAsync(),
+            // Needed to resolve a product-only line's linked stock item for the
+            // rule-4 modal and for nested-display grouping.
+            productStore.ensureLoadedAsync(),
+            // Stores power the plan face's "where do you plan to buy this" picker.
+            storesStore.ensureLoadedAsync(),
+            store.ensureLoadedAsync(),
+        ]);
+        const failed = lookups.find((r) => r.status === 'rejected');
+        if (failed && !isAlreadyNotified(failed.reason)) {
+            $q.notify({
+                type: 'negative',
+                message: 'Some details on this list could not load.',
+                caption: toastCaption(failed.reason),
+            });
+        }
     });
 </script>
 

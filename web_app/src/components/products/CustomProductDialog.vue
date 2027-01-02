@@ -259,7 +259,7 @@
 
         busy.value = true;
         try {
-            await productApi.createAsync({
+            const result = await productApi.createAsync({
                 name: form.name.trim(),
                 brand: form.brand.trim() || null,
                 store_name: form.storeName!,
@@ -281,7 +281,11 @@
             void refreshFeatureFlags();
             $q.notify({
                 type: 'positive',
-                message: 'Custom product added.',
+                message: result.created
+                    ? 'Custom product added.'
+                    : result.offer_appended
+                        ? 'You already have that one. Price updated.'
+                        : 'You already have that one at that price.',
             });
             open.value = false;
             emit('created');

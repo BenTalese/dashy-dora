@@ -3,7 +3,7 @@
         <SettingsPageHeader
             title="Backup & restore"
             help="Back up your install"
-            description="Save your install to a JSON file. Passwords are never included."
+            description="Save your install to a JSON file. Passwords and keys are never included."
         >
             <template #actions>
                 <BaseButton
@@ -32,6 +32,8 @@
             :generating="generating"
             @generate="onGenerate"
         />
+
+        <RestoreReportDialog v-model="reportOpen" :report="report" />
 
         <hr class="settings-divider" />
 
@@ -109,8 +111,9 @@
     import BackupCreateDialog from 'src/components/settings/backup/BackupCreateDialog.vue';
     import BackupLibraryList from 'src/components/settings/backup/BackupLibraryList.vue';
     import BackupRestorePanel from 'src/components/settings/backup/BackupRestorePanel.vue';
+    import RestoreReportDialog from 'src/components/settings/backup/RestoreReportDialog.vue';
     import { useConfirm } from 'src/composables/useConfirm';
-    import { formatBackupTimestamp } from 'src/helpers/backupSections';
+    import { buildRestoreReport, formatBackupTimestamp, type RestoreReport } from 'src/helpers/backupSections';
     import DataApiService, { type BackupRow, type BackupSection } from 'src/services/api/dataApiService';
     import { triggerSave } from 'src/services/files/downloadHelpers';
     import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
@@ -128,6 +131,8 @@
     const libraryLoading = ref(false);
     const generating = ref(false);
     const createDialogOpen = ref(false);
+    const report = ref<RestoreReport | null>(null);
+    const reportOpen = ref(false);
 
     // Retention + storage path settings (loaded once on mount, saved on
     // "Save"). Split from the runtime state so the "dirty" check is honest
@@ -229,12 +234,8 @@
         if (!ok) return;
         try {
             const summary = await dataApi.restoreBackupAsync(row.backup_id);
-            $q.notify({
-                type: 'positive',
-                message: 'Restore complete.',
-                caption: summarizeRestore(summary),
-                timeout: 4000,
-            });
+            report.value = buildRestoreReport(backupSections.value, summary);
+            reportOpen.value = true;
         } catch (err) {
             if (!isAlreadyNotified(err)) {
                 $q.notify({
@@ -268,15 +269,6 @@
                 });
             }
         }
-    }
-
-    // Library / row formatting helpers.
-    function summarizeRestore(body: unknown): string {
-        const created = (body as { created?: Record<string, unknown> } | null)?.created ?? {};
-        const total = Object.values(created).reduce((a: number, b: unknown) => a + Number(b || 0), 0);
-        return total === 0
-            ? 'No new rows. Everything was a duplicate.'
-            : `${total} row${total === 1 ? '' : 's'} imported.`;
     }
 
     // ── Library settings (retention + storage path) ───────────────────

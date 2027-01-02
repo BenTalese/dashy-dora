@@ -1,6 +1,6 @@
 """F1 — first-run wizard backend (`/welcome`).
 
-  GET  /api/onboarding/state      — {first_user}: is this the install's first account
+  GET  /api/onboarding/state      — {first_user}: does this account set the household up
   GET  /api/onboarding/catalog    — the bundled groups / location tree / starter packs
   POST /api/onboarding/finish     — the wizard's whole draft in one transaction (14-D2):
                                     preferences, household settings, the picked default
@@ -82,10 +82,15 @@ def _load_seed(name: str) -> list[dict[str, Any]]:
 @dataclass(frozen=True, slots=True)
 class OnboardingStateDto:
     # The one fact the wizard reads: the first account gets the household
-    # (features) step. `completed` / `completed_at` ride `/auth/me`, and the
+    # and stock steps, until the household is set up. Running the tour again
+    # later must not bring back defaults that were deleted since. `completed` / `completed_at` ride `/auth/me`, and the
     # FU-189 `store_status` hint had no reader — both dropped (finalisation
     # 14-R12, R-057).
     first_user: bool
+
+
+def _is_only_account(repository: Repository) -> bool:
+    return repository.get(User).count() <= 1
 
 
 class GetOnboardingStateHandler:
@@ -93,7 +98,15 @@ class GetOnboardingStateHandler:
         self.repository = repository
 
     def handle(self) -> OnboardingStateDto:
-        return OnboardingStateDto(first_user=self.repository.get(User).count() <= 1)
+        return OnboardingStateDto(
+            first_user=_is_only_account(self.repository) and not self._household_is_set_up()
+        )
+
+    def _household_is_set_up(self) -> bool:
+        return any(
+            self.repository.get(entity).count() > 0
+            for entity in (StockGroup, StockLocation, StockItem)
+        )
 
 
 @ONBOARDING_ROUTER.route("/state", methods=["GET"])
@@ -651,8 +664,9 @@ class SeedDemoHandler:
                 quantity=float(spec["quantity"]),
                 stock_item=item,
                 unit=str(spec["unit"]),
+                sequence=index,
             )
-            for spec, item in zip(_DEMO_INGREDIENTS, ingredient_items)
+            for index, (spec, item) in enumerate(zip(_DEMO_INGREDIENTS, ingredient_items))
         ]
         for ri in ingredients:
             self.repository.add(ri)
@@ -813,7 +827,7 @@ def finish_onboarding():
     # user's setup (FU-960). A later member's wizard never sends them, so a
     # stale client can't re-create defaults the admin has since deleted.
     seeds = _Request.seed is not None or _Request.items is not None or _Request.seed_demo
-    if seeds and not GetOnboardingStateHandler(repo).handle().first_user:
+    if seeds and not _is_only_account(repo):
         return forbidden("Only the first account can seed the household's defaults.")
     try:
         result, error = FinishOnboardingHandler(repo).handle(_Request, user_id)

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // Store-layer coverage — shoppingListStore, the shared cache behind every
 // cart affordance (AddToListButton reads `membership` from here) and the
 // list rail. What matters behaviourally:
@@ -128,20 +129,9 @@ describe('shoppingListStore — refreshAsync', () => {
         await store.refreshAsync();
 
         expect(store.summaries[0]?.shopping_list_id).toBe('L1');
-        expect(store.loadError).toBe('boom');
+        expect(store.loadError).toBe('Something went wrong. Please try again.');
         expect(store.loading).toBe(false);
         expect(consoleSpy).toHaveBeenCalled();
-        consoleSpy.mockRestore();
-    });
-
-    it('stringifies non-Error rejections into loadError', async () => {
-        const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-        m.getAllAsync.mockRejectedValue('plain string failure');
-        const store = useShoppingListStore();
-
-        await store.refreshAsync();
-
-        expect(store.loadError).toBe('plain string failure');
         consoleSpy.mockRestore();
     });
 });

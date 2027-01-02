@@ -59,7 +59,9 @@ from dora_api.features.recipes.imported_recipe_dtos import (
 # inline in Chunk 5 (was in ``import_recipe_from_url.py`` before the
 # URL importer file was retired).
 _NUMBER = r"""(?:
-        \d+\s*\/\s*\d+              # 1/2
+        \d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)   # 1,000
+      | \d+,\d{1,2}(?!\d)          # 1,5
+      | \d+\s*\/\s*\d+              # 1/2
       | \d+(?:\.\d+)?\s+\d+\s*\/\s*\d+   # 1 1/2
       | \d+(?:\.\d+)?              # 1.5
     )"""
@@ -87,19 +89,55 @@ _QTY_PATTERN = re.compile(
 )
 
 
+# "1 x 400g", "2 x 400 g", "1 (14 oz)": a number of packs of one weight.
+_WEIGHT_UNIT = r"(?:g|grams?|kg|ml|l|litres?|liters?|oz|ounces?|lbs?|pounds?)(?![a-z])"
+_CONTAINER = (
+    r"(?:tins?|cans?|jars?|packets?|packs?|pkts?|bottles?|cartons?|tubs?|"
+    r"bags?|punnets?|pouch(?:es)?)(?![a-z])"
+)
+_PACKS_PATTERN = re.compile(
+    rf"""
+    ^(?P<packs>\d+)\s*
+    (?:
+        [x×]\s*(?P<size>{_NUMBER})\s*(?P<unit>{_WEIGHT_UNIT})
+      | \(\s*(?P<size_b>{_NUMBER})[\s-]*(?P<unit_b>{_WEIGHT_UNIT})\s*\)\s*(?={_CONTAINER})
+    )
+    \s*(?P<rest>.*)$
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+# "2 x chicken breasts", where the x only means "of these".
+_TIMES_PATTERN = re.compile(r"^(\d+)\s*[x×]\s+(?=\D)", re.I)
+# The same amount again in other units: "400g/14oz", "100 g (1/2 cup)".
+_ALSO_PATTERN = re.compile(
+    rf"""
+    ^(?:
+        /\s*{_NUMBER}\s*(?:{_WEIGHT_UNIT}|(?:cups?|tbsps?|tsps?)(?![a-z]))
+      | \(\s*{_NUMBER}\s*(?:{_WEIGHT_UNIT}|(?:cups?|tbsps?|tsps?)(?![a-z]))\s*\)
+    )\s*
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+
+
 _FRACTIONS = {"½": "1/2", "¼": "1/4", "¾": "3/4", "⅓": "1/3", "⅔": "2/3",
-              "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8"}
+              "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8",
+              "⅕": "1/5", "⅖": "2/5", "⅗": "3/5", "⅘": "4/5", "⅙": "1/6", "⅚": "5/6"}
+_FRACTION_GLYPHS = "".join(_FRACTIONS)
+# "1-1/2 cups" is one and a half, not a range. The lookbehind leaves a real
+# range between fractions ("1/2-3/4") alone.
+_HYPHENATED_MIXED_RE = re.compile(r"(?<![\d/.,])(\d+)-(?=\d+/\d+)")
 
 
 def _spell_fractions(text: str) -> str:
     """"1½" → "1 1/2", the form the quantity grammar reads."""
     for glyph, spelled in _FRACTIONS.items():
         text = re.sub(rf"(?<=\d)\s*{glyph}", f" {spelled}", text).replace(glyph, spelled)
-    return text.replace("\u2044", "/")
+    return _HYPHENATED_MIXED_RE.sub(r"\1 ", text.replace("\u2044", "/"))
 
 
 def _parse_number(text: str) -> float | None:
-    text = text.strip()
+    text = re.sub(r",(?=\d{3})", "", text.strip()).replace(",", ".")
     if not text:
         return None
     try:
@@ -117,19 +155,33 @@ def _parse_number(text: str) -> float | None:
 
 def _parse_qty_unit(raw: str) -> tuple[float | None, float | None, str | None, str]:
     """Return (quantity, quantity_max, unit, remainder). Remainder is the
-    readable name; ``quantity_max`` is the high end of a range, else None."""
+    readable name; ``quantity_max`` is the high end of a range, else None.
+
+    A number of packs comes back as the weight of them all: "2 x 400g tins
+    tomatoes" is 800 g of "tins tomatoes"."""
     text = _spell_fractions(raw.strip())
+    packs = _PACKS_PATTERN.match(text)
+    if packs:
+        size = _parse_number(packs.group("size") or packs.group("size_b"))
+        unit = packs.group("unit") or packs.group("unit_b")
+        if size is not None:
+            return int(packs.group("packs")) * size, None, unit, _rest_of_name(packs.group("rest")) or text
+    text = _TIMES_PATTERN.sub(r"\1 ", text)
     match = _QTY_PATTERN.match(text)
     if not match:
         return None, None, None, text
     unit = match.group("unit")
-    rest = (match.group("rest") or "").strip(" ,.-")
+    rest = _rest_of_name(match.group("rest") or "")
     quantity = _parse_number(match.group("qty") or "")
     quantity_max = _parse_number(match.group("qty_max") or "")
     # Only a real range: "3-2" or a high end with no low end is not one.
     if quantity is None or quantity_max is None or quantity_max <= quantity:
         quantity_max = None
     return quantity, quantity_max, unit, rest or text
+
+
+def _rest_of_name(rest: str) -> str:
+    return _ALSO_PATTERN.sub("", rest).strip(" ,.-")
 
 
 _MEASURE_OF_RE = re.compile(
@@ -139,14 +191,17 @@ _MEASURE_OF_RE = re.compile(
 )
 
 
+_LEADING_CONTAINER_RE = re.compile(rf"^{_CONTAINER}\s+(?:of\s+)?(?=\S)", re.I)
+
+
 def ingredient_name(raw: str) -> str:
     """What the row is *of*: "a pinch of salt" → "salt". Matching the whole row
     against the pantry lets "a pinch of" match on its own filler words."""
-    name = _parse_qty_unit(raw)[3]
+    name = _LEADING_CONTAINER_RE.sub("", _parse_qty_unit(raw)[3])
     return _MEASURE_OF_RE.sub("", name) or name
 
 
-_NUMBER_THEN_SPACE_RE = re.compile(r"[\d./½¼¾⅓⅔⅛⅜⅝⅞\s–-]*\s")
+_NUMBER_THEN_SPACE_RE = re.compile(rf"[\d./{_FRACTION_GLYPHS}\s–-]*\s")
 
 
 def name_beside_amount(
@@ -182,8 +237,8 @@ def name_beside_amount(
 # Time-value primitives. ``(?![a-z])`` guards against matching "m" in
 # "medium" or "h" in "hot" — after the unit we require a non-letter
 # (digit, whitespace, EOL, punctuation all fine). Case-insensitive.
-_HOURS_VALUE_RE = re.compile(r"(\d+)\s*(?:hours?|hrs?|h)(?![a-z])", re.I)
-_MINS_VALUE_RE = re.compile(r"(\d+)\s*(?:minutes?|mins?|m)(?![a-z])", re.I)
+_HOURS_VALUE_RE = re.compile(rf"({_NUMBER})\s*(?:hours?|hrs?|h)(?![a-z])", re.I | re.VERBOSE)
+_MINS_VALUE_RE = re.compile(rf"({_NUMBER})\s*(?:minutes?|mins?|m)(?![a-z])", re.I | re.VERBOSE)
 
 # Label sweep — finds every occurrence of a meta-block label anywhere in
 # the text, remembers where each match ends, and slices out the value
@@ -209,7 +264,9 @@ _META_LABEL_RE = re.compile(
     r"""
     (?:
         # ── Branch 1: line-start ─────────────────────────────────────
-        ^\s*
+        # Never across a newline: `\s` here made a long run of blank lines
+        # quadratic.
+        ^[^\S\n]*
         (?:
             (?P<prep_l>prep(?:\s+time)?)
           | (?P<cook_l>cook(?:\s+time)?)
@@ -251,6 +308,15 @@ _META_LABEL_KEYS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+def _first_line(chunk: str) -> tuple[bool, str]:
+    """The chunk's first non-empty line, and whether it is on the label's own
+    line rather than below it."""
+    for idx, line in enumerate(chunk.split("\n")):
+        if line.strip():
+            return idx == 0, line
+    return False, ""
+
+
 def _time_to_minutes(chunk: str) -> int | None:
     """Extract minutes from a time value string.
 
@@ -264,6 +330,7 @@ def _time_to_minutes(chunk: str) -> int | None:
         "2 hours hours 10 minutes minutes" (HBH3 quirk)       → 130
         "1h 05m" / "1h05m" / "4hr25m"                         → 65/265
         "8 hours (includes chilling)"                         → 480
+        "1.5 hours" / "1½ hours" / "1 1/2 hours"              → 90
 
     Only the FIRST non-empty line of the chunk is inspected — later lines
     often carry a sibling label's value (HBH3 slots "chill time 2 hours"
@@ -275,18 +342,12 @@ def _time_to_minutes(chunk: str) -> int | None:
     """
     if not chunk:
         return None
-    first_line = ""
-    for line in chunk.splitlines():
-        if line.strip():
-            first_line = line
-            break
-    if not first_line:
-        return None
+    first_line = _spell_fractions(_first_line(chunk)[1])
     hours_match = _HOURS_VALUE_RE.search(first_line)
     mins_match = _MINS_VALUE_RE.search(first_line)
-    hours = int(hours_match.group(1)) if hours_match else 0
-    minutes = int(mins_match.group(1)) if mins_match else 0
-    total = hours * 60 + minutes
+    hours = (_parse_number(hours_match.group(1)) or 0) if hours_match else 0
+    minutes = (_parse_number(mins_match.group(1)) or 0) if mins_match else 0
+    total = round(hours * 60 + minutes)
     return total if total > 0 else None
 
 
@@ -315,8 +376,9 @@ def _sweep_meta(text: str) -> dict[str, str]:
             continue
         chunk_end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
         chunk = text[m.end():chunk_end]
-        # First occurrence wins.
-        if key not in result:
+        # First occurrence wins, unless it was a bare heading over the real
+        # one ("Serves" above "Serves 4").
+        if not result.get(key, "").strip():
             result[key] = chunk
     return result
 
@@ -331,7 +393,9 @@ def _extract_times(text: str) -> tuple[int | None, int | None, int | None]:
     )
 
 
-_FIRST_INT_RE = re.compile(r"\d+")
+# A count, not a size: "one 9-inch loaf" doesn't serve 9.
+_SERVINGS_COUNT_RE = re.compile(
+    r"(?<![\d.])\d+(?![\d.]*\s*-?\s*(?:inch|in\b|cm\b|mm\b|g\b|kg\b|ml\b|l\b|oz\b|[\"″]))", re.I)
 
 
 def _extract_servings(text: str) -> int | None:
@@ -344,10 +408,11 @@ def _extract_servings(text: str) -> int | None:
     """
     meta = _sweep_meta(text)
     for key in ("servings", "yield_"):
-        chunk = meta.get(key, "")
-        if not chunk:
+        same_line, value = _first_line(meta.get(key, ""))
+        # "Serves:" with nothing after it, straight above "500g flour".
+        if not same_line and _parse_qty_unit(value)[2]:
             continue
-        match = _FIRST_INT_RE.search(chunk)
+        match = _SERVINGS_COUNT_RE.search(value)
         if match:
             return int(match.group(0))
     return None
@@ -404,7 +469,7 @@ _STOP_MARKER_RE = re.compile(
 _INGREDIENT_NOISE_RE = re.compile(
     r"""
     ^\s*(?:
-        \d+/?\d*x         # AllRecipes scaling widget: "1/2x", "1x", "2x"
+        \d+/?\d*x(?:\s+\d+/?\d*x)*\s*$  # AllRecipes scaling widget: "1/2x", "1x", "2x"
       | original\s+recipe # "Original recipe (1X) yields N servings"
       | us\s+customary    # HBH "US Customary – Metric" unit-toggle line
       | cook\s+mode
@@ -472,8 +537,6 @@ _BULLET_PREFIX_RE = re.compile(r"^[\s\-\*•▢·]+")
 # Also accepts ingredient-shape lines without a leading quantity (e.g.
 # "salt and pepper, to taste", "Freshly ground black pepper") — the guard
 # just requires the line to be short-ish and not sentence-shaped.
-_FRACTION_GLYPHS = "½¼¾⅓⅔⅛⅜⅝⅞"
-
 
 def _looks_like_ingredient(line: str) -> bool:
     """Heuristic: does this line read as an ingredient row?
@@ -1281,7 +1344,7 @@ def parse_recipe_from_text(text: str) -> ImportedRecipeDto:
     extracts the structured recipe.
 
     Returns the same ``ImportedRecipeDto`` shape the existing importer
-    uses so downstream fuzzy-matching against the user's stock items,
+    uses so matching against the user's stock items,
     the preview surface, and the save path all stay wire-compatible.
 
     Class A (anchored) sites take the ``_find_ingredient_block`` +

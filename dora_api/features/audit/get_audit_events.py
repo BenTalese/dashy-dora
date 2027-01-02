@@ -27,10 +27,10 @@ from flask import request
 from sqlalchemy import and_, desc, func, select
 
 from dora_api.app import db
-from dora_api.domain.entities.audit_event import AuditEvent
 from dora_api.persistence.aware import as_utc
 from dora_api.features.auth.admin_gate import require_admin
 from dora_api.features.routers import AUDIT_ROUTER
+from dora_api.infrastructure.query_options import MAX_SQL_INTEGER
 from dora_api.infrastructure.api_response import (
     bad_request, not_found, ok, paginated,
 )
@@ -187,6 +187,9 @@ def get_audit_events():
         return bad_request(
             f"size must be between 1 and {MAX_PAGE_SIZE} (default {DEFAULT_PAGE_SIZE})."
         )
+
+    if (page - 1) * size > MAX_SQL_INTEGER:
+        return bad_request("page is too large.")
 
     table = db.metadata.tables["AuditEvent"]
     clauses = _build_filters()

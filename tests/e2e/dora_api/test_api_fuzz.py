@@ -48,6 +48,7 @@ Auth-surface hazards handled inline:
   /api/auth rule.
 """
 import re
+import socket
 import time
 
 import pytest
@@ -75,6 +76,20 @@ _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 # dispatch is single-threaded and synchronous; anything that takes multiple
 # seconds on the seeded test DB is a runaway (network call, unbounded scan).
 _SLOW_SECONDS = 10.0
+
+
+@pytest.fixture(autouse=True)
+def _no_internet(monkeypatch):
+    """Handlers that ask an outside service find it unreachable, so the sweep
+    runs the same whether or not this machine is online."""
+    real_getaddrinfo = socket.getaddrinfo
+
+    def local_only(host, *args, **kwargs):
+        if host in (None, "localhost", "127.0.0.1", "::1"):
+            return real_getaddrinfo(host, *args, **kwargs)
+        raise socket.gaierror(socket.EAI_NONAME, f"no internet in tests ({host})")
+
+    monkeypatch.setattr(socket, "getaddrinfo", local_only)
 
 
 def _fill(rule_template: str, value: str = _MISSING_UUID) -> str:

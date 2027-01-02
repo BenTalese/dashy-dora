@@ -25,6 +25,7 @@ from dora_api.features.recipes.recipe_tag_access import set_tag_ids_for_recipe
 from dora_api.features.recipes.recipe_tool_access import (
     set_tool_ids_for_recipe, sync_recipe_tools_from_steps,
 )
+from dora_api.features.recipes.recipe_revision import recipe_revision
 from dora_api.features.recipes.recipe_step_access import (
     StepWrite, replace_steps_for_recipe,
 )
@@ -33,13 +34,14 @@ from dora_api.features.recipes.recipe_step_image_access import (
     resolve_step_image_entries,
 )
 from dora_api.features.recipes.recipe_section_access import (
-    SectionWrite, replace_sections_for_recipe,
+    SectionWrite, get_sections_for_recipe, replace_sections_for_recipe,
 )
 from dora_api.features.routers import RECIPE_ROUTER
-from dora_api.infrastructure.api_response import no_content, not_found
+from dora_api.infrastructure.api_response import conflict, no_content, not_found
 from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.utils import get_request_body
 from dora_api.persistence.field import EntityField
+from dora_api.persistence.row_lock import serialise_on
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from dora_api.infrastructure.ports import Repository
 from dora_api.features.recipes._recipe_errors import (RecipeWriteOutcome,
@@ -106,6 +108,11 @@ class UpdateRecipeRequest(BaseModel):
     # `data:image/...` data URL or the id of one of this recipe's saved step
     # images (kept, in its new position).
     step_images: List[str] | None = None
+    # The recipe's `revision` as the caller last loaded it. When sent and the
+    # recipe has changed since, the write is refused (409) rather than
+    # overwriting someone else's edit with a stale copy (R-103). Optional so a
+    # one-field change can still write without it.
+    expected_revision: str | None = Field(default = None, max_length = 64)
 
     # FU-575: stripped before the length check, as stock-item names are, so
     # "   " is refused and " Soup " is stored as "Soup".
@@ -118,6 +125,7 @@ class UpdateRecipeRequest(BaseModel):
 @dataclass(slots=True)
 class UpdateRecipeResponse(RecipeWriteOutcome):
     recipe_not_found: bool = False
+    revision_conflict: bool = False
 
 
 # Attributes that may safely be assigned from the request as-is, including
@@ -137,6 +145,8 @@ class UpdateRecipeHandler:
         self.repository = repository
 
     def handle(self, request: UpdateRecipeRequest, recipe_id: UUID) -> UpdateRecipeResponse:
+        if request.expected_revision is not None:
+            serialise_on(self.repository, Recipe, recipe_id)
         _Recipe: Recipe | None = (
             self.repository
             .get(Recipe)
@@ -145,6 +155,9 @@ class UpdateRecipeHandler:
         )
         if not _Recipe:
             return UpdateRecipeResponse(recipe_not_found = True)
+        if (request.expected_revision is not None
+                and request.expected_revision != recipe_revision(_Recipe)):
+            return UpdateRecipeResponse(revision_conflict = True)
 
         _SetFields = request.model_fields_set
 
@@ -224,6 +237,7 @@ class UpdateRecipeHandler:
         # sections replace first so the new ingredient/step
         # FKs can target the freshly-inserted rows. Empty list clears (rows
         # fall back to the implicit "main" group via ON DELETE SET NULL).
+        # Left out, a row can still name one of the saved sections by id.
         _SectionClientToReal: dict[str, UUID] = {}
         if "sections" in _SetFields and request.sections is not None:
             try:
@@ -243,24 +257,31 @@ class UpdateRecipeHandler:
                 }
             except ValueError as exc:
                 return UpdateRecipeResponse(invalid_section_message=str(exc))
+        elif request.ingredients or request.steps:
+            _SectionClientToReal = {
+                str(row["id"]): row["id"] for row in get_sections_for_recipe(recipe_id)
+            }
+
+        for _Row in [*(request.ingredients or []), *(request.steps or [])]:
+            if _Row.section_client_id and _Row.section_client_id not in _SectionClientToReal:
+                return UpdateRecipeResponse(invalid_section_message=(
+                    f"Section '{_Row.section_client_id}' isn't on this recipe."
+                ))
 
         def _resolve_section(token: str | None) -> UUID | None:
-            if not token:
-                return None
-            if token in _SectionClientToReal:
-                return _SectionClientToReal[token]
-            # Caller is leaving sections untouched and passed an existing
-            # section UUID directly — trust it; the FK + ondelete=SET NULL
-            # already protects us from dangling references.
-            try:
-                return UUID(token)
-            except (ValueError, TypeError):
-                return None
+            return _SectionClientToReal[token] if token else None
 
         _IngredientClientToReal: dict[str, UUID] = {}
         if "ingredients" in _SetFields and request.ingredients is not None:
-            _NewIngredients: List[RecipeIngredient] = []
-            _NewPairs: List[tuple[str | None, RecipeIngredient]] = []
+            # A row that names a saved ingredient edits it in place, so the
+            # ingredient keeps its id and a step that uses it keeps the link
+            # even when the steps aren't resent (the page only sends them in
+            # structured mode). Saved rows nothing names are dropped by the
+            # reassignment below.
+            _SavedById = {str(_Saved.id): _Saved for _Saved in (_Recipe.ingredients or [])}
+            _Ingredients: List[RecipeIngredient] = []
+            _Added: List[RecipeIngredient] = []
+            _Pairs: List[tuple[str | None, RecipeIngredient]] = []
             _MissingIds: List[UUID] = []
             for _IngredientRequest in request.ingredients:
                 # Chunk 4 — the row may be linked (stock_item_id),
@@ -279,29 +300,36 @@ class UpdateRecipeHandler:
                     )
                 except InvalidIngredientChoice as exc:
                     return UpdateRecipeResponse(invalid_choice_message = str(exc))
-                _NewIngredient = RecipeIngredient(
-                    notes = _IngredientRequest.notes,
-                    quantity = _IngredientRequest.quantity,
-                    stock_item = _StockItem,
-                    unit = _IngredientRequest.unit,
-                    section_id = _resolve_section(_IngredientRequest.section_client_id),
-                    is_optional = _IngredientRequest.is_optional,
-                    raw_text = (_IngredientRequest.raw_text or None),
-                    label = _Choice.label,
-                    preferred_buy_id = _Choice.preferred_buy_id,
-                    selected_product_id = _Choice.selected_product_id,
-                    quantity_max = _IngredientRequest.quantity_max,
-                    nutrition_ignored = _IngredientRequest.nutrition_ignored,
-                )
-                _NewIngredients.append(_NewIngredient)
-                _NewPairs.append((_IngredientRequest.client_id, _NewIngredient))
+                _Ingredient = _SavedById.pop(_IngredientRequest.client_id or "", None)
+                if _Ingredient is None:
+                    _Ingredient = RecipeIngredient(
+                        notes = None, quantity = None, stock_item = None, unit = None,
+                    )
+                    _Added.append(_Ingredient)
+                _Ingredient.notes = _IngredientRequest.notes
+                _Ingredient.quantity = _IngredientRequest.quantity
+                # `stock_item` is noload, so clearing it alone leaves the FK.
+                _Ingredient._stock_item_id = _StockItem.id if _StockItem else None
+                _Ingredient.stock_item = _StockItem
+                _Ingredient.unit = _IngredientRequest.unit
+                _Ingredient.section_id = _resolve_section(_IngredientRequest.section_client_id)
+                _Ingredient.is_optional = _IngredientRequest.is_optional
+                _Ingredient.raw_text = _IngredientRequest.raw_text or None
+                _Ingredient.label = _Choice.label
+                _Ingredient.preferred_buy_id = _Choice.preferred_buy_id
+                _Ingredient.selected_product_id = _Choice.selected_product_id
+                _Ingredient.quantity_max = _IngredientRequest.quantity_max
+                _Ingredient.nutrition_ignored = _IngredientRequest.nutrition_ignored
+                _Ingredient.sequence = len(_Ingredients)
+                _Ingredients.append(_Ingredient)
+                _Pairs.append((_IngredientRequest.client_id, _Ingredient))
             if _MissingIds:
                 return UpdateRecipeResponse(missing_stock_item_ids = tuple(_MissingIds))
-            for _Ingredient in _NewIngredients:
+            for _Ingredient in _Added:
                 self.repository.add(_Ingredient)
-            _Recipe.ingredients = _NewIngredients
+            _Recipe.ingredients = _Ingredients
             _IngredientClientToReal = {
-                cid: ing.id for cid, ing in _NewPairs if cid
+                cid: ing.id for cid, ing in _Pairs if cid
             }
             # Owner-reported 2026-08-29: "linking ingredients to step is
             # broken (cannot save)". The ingredient replace above leaves the
@@ -435,6 +463,9 @@ def update_recipe(recipe_id: UUID):
     if _Response.recipe_not_found:
         _LOGGER.warning(f"Recipe not found with ID: {recipe_id}")
         return not_found(Recipe.__name__, recipe_id)
+
+    if _Response.revision_conflict:
+        return conflict("Someone else changed this recipe since you opened it.")
 
     _Error = recipe_write_error_response(_Response, _Request)
     if _Error is not None:

@@ -3073,6 +3073,16 @@ exceptions, which still must be commented) · **Source** (where it was establish
 - **Violation signal:** a `use-input` `BaseSelect` over stock items, recipes or products without `type-on-mobile`.
 - **Established:** 2026-11-10. See ADR-106.
 
+### R-108: Every table is in the backup, or on the list that says why not
+- **Rule:** a new mapped table gets a `Section` in `features/data/restore_shared.py`, or an entry in
+  `NOT_BACKED_UP` with its reason. A new foreign key to another section is restored after its parent, and a link
+  whose parent is missing is dropped with a warning.
+- **Why:** the 2027-01-02 code review found 32 of 63 tables in no section. Each had shipped with nobody thinking of
+  the backup, and nothing failed until someone restored.
+- **How to comply:** run `tests/e2e/dora_api/test_backup_coverage.py`; it names the table.
+- **Violation signal:** a migration that adds a table with no change to `restore_shared.py`.
+- **Established:** 2027-01-02 (FU-1018). See ADR-107.
+
 ## ADR process (evaluate every task)
 
 At the end of each work unit, ask: **did this task make or rely on a decision that
@@ -6652,3 +6662,14 @@ A non-binding cookbook of solutions to recurring problems. Not rules — just a
   by option count (rejected: a filtered list's count says nothing, and an implicit rule is harder to read).
 - **Consequences:** those pickers open as a top-pinned dialog with the keyboard on a phone, the trade the
   2026-08-20 note described; accepted because the list is unusable without search.
+
+### ADR-107: Backup coverage is held by a test, not by memory (promotes R-108)
+- **Date / task:** 2027-01-02 (FU-1018, code review fixes)
+- **Status:** accepted
+- **Context:** backup sections were listed by hand. Recipe sections, meal plan templates and price history were all
+  missing, and restoring a linked pantry item failed.
+- **Decision:** keep the explicit section list and add an explicit exclusion list. A test compares both with the mapped
+  tables and does a full round trip.
+- **Alternatives considered:** dump every table automatically (rejected: secrets, sessions and caches must stay out, and
+  restore order and natural keys need a decision per table); copy the SQLite file (rejected: no Postgres, no merge).
+- **Consequences:** adding a table means a small decision about its backup, made when it is added.

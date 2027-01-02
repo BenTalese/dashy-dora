@@ -110,9 +110,8 @@ def test_recurring_single_template():
 
 def test_recurring_set_rotates_by_week():
     recipe_id = _a_recipe_id()
-    src = _monday(2)
-    ta, pa = _template_on_day(recipe_id, src, 0, "Dinner")  # meal on Monday
-    tb, pb = _template_on_day(recipe_id, src, 1, "Lunch")   # meal on Tuesday
+    ta, pa = _template_on_day(recipe_id, _monday(2), 0, "Dinner")  # meal on Monday
+    tb, pb = _template_on_day(recipe_id, _monday(3), 1, "Lunch")   # meal on Tuesday
     set_id = None
     weeks = [_monday(8), _monday(9), _monday(10)]
     try:

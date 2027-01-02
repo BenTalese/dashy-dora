@@ -7,6 +7,7 @@ when the test means to be anonymous.
 import uuid
 from datetime import timedelta
 
+import pytest
 import requests
 
 from dora_api.app import app
@@ -475,8 +476,8 @@ def test__reset_password__token_is_single_use(api):
 
 
 def test__reset_password__consuming_one_token_revokes_sibling_reset_tokens(api):
-    """A successful reset revokes every other live reset token for that user
-    (`revoke_tokens_for_user`), so an attacker holding a second, never-used
+    """A successful reset kills every other live reset token for that user, so
+    an attacker holding a second, never-used
     reset link is locked out the moment the real user resets."""
     _reset_rate_buckets()
     used = _mint(PURPOSE_RESET_PASSWORD, RESET_PASSWORD_TTL)
@@ -487,6 +488,55 @@ def test__reset_password__consuming_one_token_revokes_sibling_reset_tokens(api):
     ).status_code == 200
     revoked = s.post(f"{BASE}/reset-password", json={"token": sibling, "new_password": _GOOD_PW})
     assert revoked.status_code == 400, revoked.text
+
+
+@pytest.mark.parametrize("changed_by", ["the user", "an admin"])
+def test__reset_password__link_dies_once_the_password_changes_another_way(api, changed_by):
+    link = _mint(PURPOSE_RESET_PASSWORD, RESET_PASSWORD_TTL)
+    if changed_by == "the user":
+        changed = requests.post(f"{BASE}/me/password", json={
+            "current_password": "dora", "new_password": "Zyxwvutsrq987",
+        })
+    else:
+        changed = requests.post(
+            f"http://localhost:5170/api/users/{_dora_user_id()}/reset-password",
+            json={"password": "Zyxwvutsrq987"},
+        )
+    assert changed.status_code in (200, 204), changed.text
+
+    refused = _fresh_session().post(
+        f"{BASE}/reset-password", json={"token": link, "new_password": _GOOD_PW},
+    )
+    assert refused.status_code == 400, refused.text
+
+
+def test__forgot_password__answers_before_the_mail_server_does(api, monkeypatch):
+    """A known address used to wait on the mail server, which held a request
+    thread and told it apart from an unknown one."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from dora_api.features.auth import email_flows
+    from dora_api.infrastructure import auth_helpers
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(auth_helpers, "_background", pool)
+    mail_server_answers = threading.Event()
+    sent: list[str] = []
+
+    def _slow_send(**kwargs):
+        mail_server_answers.wait(10)
+        sent.append(kwargs["to"])
+
+    monkeypatch.setattr(email_flows, "send_email", _slow_send)
+    address = requests.get(f"{BASE}/me").json()["email"]
+    try:
+        response = _fresh_session().post(f"{BASE}/forgot-password", json={"email": address})
+        assert response.status_code == 204
+        assert sent == []
+    finally:
+        mail_server_answers.set()
+        pool.shutdown(wait=True)
+    assert sent == [address]
 
 
 def test__verify_email__expired_token_is_rejected(api):
@@ -575,58 +625,45 @@ def test__bootstrap_admin__creates_first_admin_on_empty_install(api):
 
 # ── Security review: per-username login limit, timing, change-password ──
 
-def test__login__IpRotatesButUsernameRepeats__Returns429(api, monkeypatch):
-    """The IP bucket is trivially defeated by a forged / misproxied
-    `X-Forwarded-For`. Simulate a fresh IP per request: the per-username
-    bucket (10 / 15 min) must still cut guessing off with a 429."""
-    import itertools
-    import types
+def _sign_in_from(address: str, username: str, password: str):
+    return app.test_client().post(
+        "/api/auth/login", json={"username": username, "password": password},
+        environ_base={"REMOTE_ADDR": address},
+    )
+
+
+def test__login__GuessingOneAccountFromManyAddresses__IsSlowedWithoutSayingWhichGuessWasRight(api, monkeypatch):
+    """The per-address limit does nothing here. The refusal used to come after
+    the password check, so a right guess still got in however many were made."""
     from dora_api.infrastructure import auth_helpers
-    _reset_rate_buckets()
-    counter = itertools.count()
+    clock = [10_000.0]
+    monkeypatch.setattr(auth_helpers.time, "monotonic", lambda: clock[0])
+    for i in range(10):
+        assert _sign_in_from(f"10.9.{i}.1", "dora", "wrong-pw").status_code == 401
 
-    class _RotatingRequest:
-        @property
-        def remote_addr(self):
-            return f"10.9.{next(counter)}.1"
+    waits = []
+    for i in range(6):
+        refused = _sign_in_from(f"10.9.{i}.2", "DORA", "dora")
+        assert refused.status_code == 429
+        waits.append(int(refused.headers["Retry-After"]))
+        clock[0] += waits[-1]
+        assert _sign_in_from(f"10.9.{i}.3", "dora", "wrong-pw").status_code == 401
+    assert waits == sorted(waits) and waits[0] <= 2 and 30 <= waits[-1] <= 31
 
-    monkeypatch.setattr(auth_helpers, "request", _RotatingRequest())
-    s = _fresh_session()
-    victim = f"victim-{uuid.uuid4().hex[:6]}"
-    for _ in range(10):
-        r = s.post(f"{BASE}/login", json={"username": victim, "password": "wrong-pw"})
-        assert r.status_code == 401, r.text
-    blocked = s.post(f"{BASE}/login", json={"username": victim.upper(), "password": "x"})
-    assert blocked.status_code == 429
-    assert int(blocked.headers["Retry-After"]) > 60
-    # A different account is unaffected.
-    other = s.post(f"{BASE}/login", json={"username": f"o-{victim}", "password": "x"})
-    assert other.status_code == 401
-    _reset_rate_buckets()
+    assert _sign_in_from("10.9.50.1", "somebody-else", "x").status_code == 401
+    # Waiting is enough: nobody is locked out.
+    clock[0] += 31
+    assert _sign_in_from("10.9.60.1", "dora", "dora").status_code == 200
 
 
-def test__login__UsernameBudgetExhausted__CorrectPasswordStillSignsIn(api, monkeypatch):
-    """The per-username bucket counts guesses, it is not a lockout: an
-    attacker spraying `dora`'s username must not lock the real owner out —
-    only wrong passwords are refused once the budget is spent."""
-    import itertools
-    from dora_api.infrastructure import auth_helpers
-    _reset_rate_buckets()
-    counter = itertools.count()
-
-    class _RotatingRequest:
-        @property
-        def remote_addr(self):
-            return f"10.8.{next(counter)}.1"
-
-    monkeypatch.setattr(auth_helpers, "request", _RotatingRequest())
-    attacker = _fresh_session()
-    for _ in range(10):
-        assert attacker.post(f"{BASE}/login", json={"username": "dora", "password": "wrong-pw"}).status_code == 401
-    assert attacker.post(f"{BASE}/login", json={"username": "dora", "password": "wrong-pw"}).status_code == 429
-    owner = _fresh_session()
-    assert owner.post(f"{BASE}/login", json={"username": "dora", "password": "dora"}).status_code == 200
-    _reset_rate_buckets()
+def test__login__AddressThatHasSignedInBefore__SkipsTheWait(api):
+    """Somebody guessing `dora`'s password from elsewhere can't keep its owner
+    out at home."""
+    assert _sign_in_from("192.168.1.20", "dora", "dora").status_code == 200
+    for i in range(10):
+        assert _sign_in_from(f"10.8.{i}.1", "dora", "wrong-pw").status_code == 401
+    assert _sign_in_from("10.8.99.1", "dora", "dora").status_code == 429
+    assert _sign_in_from("192.168.1.20", "dora", "dora").status_code == 200
 
 
 def test__login__UnknownUsername__StillRunsDummyHashVerify(api, monkeypatch):

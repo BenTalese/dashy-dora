@@ -33,6 +33,7 @@ from dora_api.domain import units
 from dora_api.domain.entities.shopping_list import (SHOPPING_LIST_STATUS_DONE,
                                                     ShoppingList,
                                                     ShoppingListLine)
+from dora_api.persistence.aware import as_utc
 from dora_api.persistence.field import EntityField
 
 
@@ -198,10 +199,12 @@ def latest_purchases(
     repository,
     stock_item_ids: list[UUID],
     exclude_list_id: UUID | None = None,
+    before: datetime | None = None,
 ) -> dict[UUID, LastPurchase]:
     """The most recent *actual purchase* of each item on a finished list, as
     ``(completed_at, unit_price, purchased_store_id)``, priced via
-    :func:`line_paid_unit_price`. Manual price observations are per-measure
+    :func:`line_paid_unit_price`. ``before`` keeps only lists finished earlier
+    than that, so a finished list isn't priced off a later shop. Manual price observations are per-measure
     and feed "Your prices", not this per-item figure.
 
     Loads every ticked line ever for these items; a `MAX(completed_at)` join
@@ -224,8 +227,11 @@ def latest_purchases(
         for sl in repository.get(ShoppingList).all(
             EntityField(ShoppingList, "id").in_(list(prior_list_ids))
         ):
-            if sl.is_done:
-                done_at[sl.id] = sl.completed_at or sl.created_at
+            if not sl.is_done:
+                continue
+            completed_at = sl.completed_at or sl.created_at
+            if before is None or as_utc(completed_at) < as_utc(before):
+                done_at[sl.id] = completed_at
     for l in prior_lines:
         completed = done_at.get(l.shopping_list_id)
         if completed is None:

@@ -47,6 +47,7 @@ from dora_api.features.routers import INGEST_ROUTER
 from dora_api.infrastructure.api_response import ok
 from dora_api.infrastructure.ingestion_auth import (
     authenticate_ingestion_request, stamp_used)
+from dora_api.infrastructure.query_options import MAX_SQL_INTEGER
 from dora_api.persistence.field import EntityField
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 
@@ -173,6 +174,8 @@ def ingest_list_products():
         return ({"detail": "limit and offset must be integers."}, 400)
     if limit < 1 or offset < 0:
         return ({"detail": "limit must be >= 1 and offset >= 0."}, 400)
+    if offset > MAX_SQL_INTEGER:
+        return ({"detail": "offset is too large."}, 400)
 
     repository = SqlAlchemyRepository()
     items = GetIngestableProductsHandler(repository).handle(

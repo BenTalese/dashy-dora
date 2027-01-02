@@ -6,6 +6,7 @@ import { invalidateBuyVerdict } from 'src/composables/useBuyVerdict';
 import type { LineChoicePick } from 'src/components/shoppingList/addToListTypes';
 import type { AddLineCommand } from 'src/services/api/shoppingListApiService';
 import ShoppingListApiService from 'src/services/api/shoppingListApiService';
+import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
 import { useShoppingListStore } from 'src/stores/shoppingListStore';
 
 const api = new ShoppingListApiService();
@@ -32,6 +33,13 @@ export function useShoppingListActions() {
             message,
             ...(caption ? { caption } : {}),
         });
+    const notifyFailure = (message: string, err: unknown) => {
+        if (!isAlreadyNotified(err)) notifyErr(message, toastCaption(err));
+    };
+
+    /** Re-read after a write that landed. If this fails the write still
+     *  stands, and the store keeps its own load error. */
+    const refreshLists = () => shoppingListStore.refreshAsync().catch(() => undefined);
 
     /**
      * Add one or more stock items to a list. Each entry may carry a quantity
@@ -46,28 +54,26 @@ export function useShoppingListActions() {
         if (items.length === 0) return { added: 0, already: 0 };
         let added = 0;
         let already = 0;
-        let failure: string | null = null;
+        let couldNotAdd = 0;
         try {
             // One request for the set (FU-714); it used to loop addLineAsync.
             const result = await api.bulkAddLinesAsync(listId, items);
             added = result.added;
             already = result.already_on_list;
-            if (result.failed_ids.length > 0) failure = `${result.failed_ids.length} couldn't be added`;
+            couldNotAdd = result.failed_ids.length;
             for (const item of items) {
                 if (item.stock_item_id) invalidateBuyVerdict(item.stock_item_id);
             }
         } catch (err) {
-            failure = String(err);
+            await refreshLists();
+            notifyFailure(
+                items.length === 1 ? 'Could not add that item.' : 'Could not add those items.', err,
+            );
+            return { added, already };
         }
-        // Refresh even after a partial failure — the lines that did land must
-        // show up, not wait for the next unrelated reload.
-        try {
-            await shoppingListStore.refreshAsync();
-        } catch (err) {
-            failure ??= String(err);
-        }
-        if (failure) {
-            notifyErr(`Could not add all items — ${added} added.`, failure);
+        await refreshLists();
+        if (couldNotAdd > 0) {
+            notifyErr(`Could not add ${couldNotAdd} item${couldNotAdd === 1 ? '' : 's'}. ${added} added.`);
         } else {
             notifyOk(
                 `${added} added${already > 0 ? `, ${already} already on list` : ''}.`,
@@ -98,7 +104,7 @@ export function useShoppingListActions() {
                 const created = await api.createAsync({ name: newListName });
                 listId = created.shopping_list_id;
             } catch (err) {
-                notifyErr('Could not create the list.', String(err));
+                notifyFailure('Could not create the list.', err);
                 return null;
             }
         }
@@ -119,13 +125,13 @@ export function useShoppingListActions() {
     ): Promise<boolean> {
         try {
             await api.removeByStockItemFromListAsync(listId, stockItemId);
-            await shoppingListStore.refreshAsync();
-            invalidateBuyVerdict(stockItemId);
-            return true;
         } catch (err) {
-            notifyErr('Could not remove from list.', String(err));
+            notifyFailure('Could not remove from list.', err);
             return false;
         }
+        await refreshLists();
+        invalidateBuyVerdict(stockItemId);
+        return true;
     }
 
     /**
@@ -155,7 +161,7 @@ export function useShoppingListActions() {
             }
         }
         if (removed > 0) {
-            await shoppingListStore.refreshAsync();
+            await refreshLists();
             invalidateBuyVerdict(stockItemId);
             notifyOk(`Removed from ${removed} list${removed === 1 ? '' : 's'}.`);
         } else if (failed > 0) {

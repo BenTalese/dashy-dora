@@ -143,6 +143,7 @@ class NewRecipeVersionHandler:
                     selected_product_id=ing.selected_product_id,
                     quantity_max=ing.quantity_max,
                     nutrition_ignored=ing.nutrition_ignored,
+                    sequence=ing.sequence,
                 )
                 cloned_ingredients.append(cloned)
             for ing in cloned_ingredients:

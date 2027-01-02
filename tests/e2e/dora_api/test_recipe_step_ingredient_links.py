@@ -79,9 +79,7 @@ def test__update_recipe__StepLinksAnIngredientBeingResent__SavesAndPersistsTheLi
     })
     assert patched.status_code == 204, patched.text
 
-    # The ingredient rows are *replaced*, so the persisted link has to name the
-    # new ids — not the ones the request sent. Assert by label, which survives
-    # the re-key and is what the page actually renders.
+    # Assert by label, which is what the page renders.
     after = _detail(detail["recipe_id"])
     by_id = {i["recipe_ingredient_id"]: i["raw_text"] for i in after["ingredients"]}
     step = after["steps"][0]

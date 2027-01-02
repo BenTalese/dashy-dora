@@ -7,7 +7,8 @@ from dora_api.app import db
 from dora_api.domain.entities.meal_plan_reconcile_receipt import (
     STATE_UNRESOLVED_AUTO, STATE_UNRESOLVED_MANUAL)
 from dora_api.features.app_settings.clock import today_in_timezone
-from dora_api.features.recipes.pool import bump_pool
+from dora_api.features.meal_plans.pool_drain import drain_pool
+from dora_api.persistence.uuid_key import uuid_key
 
 
 def reconcile_consumed_meals() -> None:
@@ -67,13 +68,18 @@ def _sweep_auto_drain(_Conn, _Now: datetime, _Today) -> None:
     the pool + write a fresh `unresolved_auto` receipt on top of the
     user's `resolved_not_cooked` decision.
 
-    A `cook_fresh` entry is drained of nothing — see the `_Totals` loop.
+    A `cook_fresh` entry is drained of nothing: it was cooked on its day and
+    eaten off the stove, so draining one would silently destroy a portion the
+    household still has (owner 2026-09-04). It is still consumed and still gets
+    a receipt.
     """
     _Consumed = _Conn.execute(
         text(
             'UPDATE "MealPlanEntry" '
             "SET consumed_at = :now "
-            "WHERE id IN ("
+            # Repeated outside the subquery: Postgres re-checks only this row
+            # when a concurrent sweep got to it first.
+            "WHERE consumed_at IS NULL AND id IN ("
             '  SELECT mpe.id FROM "MealPlanEntry" mpe '
             "  WHERE mpe.scheduled_for < :today "
             "    AND mpe.consumed_at IS NULL "
@@ -82,36 +88,22 @@ def _sweep_auto_drain(_Conn, _Now: datetime, _Today) -> None:
             "      WHERE r.meal_plan_entry_id = mpe.id"
             "    )"
             ") "
-            "RETURNING id, recipe_id, servings, cook_fresh"
+            "RETURNING id, recipe_id, servings, cook_fresh, scheduled_for"
         ),
         {"now": _Now, "today": _Today},
     ).all()
 
-    if not _Consumed:
-        return
-
-    for _EntryId, _RecipeId, _Servings, _CookFresh in _Consumed:
+    # Soonest first, so a short pool feeds the earlier meal.
+    _Consumed = sorted(_Consumed, key=lambda _Row: (str(_Row.scheduled_for), uuid_key(_Row.id)))
+    for _EntryId, _RecipeId, _Servings, _CookFresh, _ in _Consumed:
+        _Planned = int(_Servings or 0)
+        # Passing the sweep's own `_Conn` keeps the drain in this decoupled
+        # connection-level transaction, not the per-request ORM session.
+        _Drained = 0 if bool(_CookFresh) else drain_pool(_RecipeId, _Planned, connection=_Conn)
         _insert_receipt(
             _Conn, _EntryId, STATE_UNRESOLVED_AUTO,
-            original_servings=int(_Servings or 0), created_at=_Now,
+            original_servings=_Planned, drained_servings=_Drained, created_at=_Now,
         )
-
-    # A meal marked cooked-fresh was cooked on its day and eaten off the stove,
-    # so nothing left the pool — draining one would silently destroy a portion
-    # the household still has (owner 2026-09-04). It is still consumed and
-    # still gets a receipt; only the pool arithmetic skips it.
-    _Totals: dict = {}
-    for _EntryId, _RecipeId, _Servings, _CookFresh in _Consumed:
-        if bool(_CookFresh):
-            continue
-        _Totals[_RecipeId] = _Totals.get(_RecipeId, 0) + int(_Servings or 0)
-
-    for _RecipeId, _ToDecrement in _Totals.items():
-        # FU-317 Chunk 2 — one authority for pool math (see recipes/pool.py).
-        # Passing the sweep's own `_Conn` keeps the decrement in this
-        # decoupled connection-level transaction, not the per-request
-        # ORM session.
-        bump_pool(_RecipeId, -_ToDecrement, connection=_Conn)
 
 
 def _sweep_manual_confirm(_Conn, _Now: datetime, _Today) -> None:
@@ -138,12 +130,13 @@ def _sweep_manual_confirm(_Conn, _Now: datetime, _Today) -> None:
     for _EntryId, _Servings in _Pending:
         _insert_receipt(
             _Conn, _EntryId, STATE_UNRESOLVED_MANUAL,
-            original_servings=int(_Servings or 0), created_at=_Now,
+            original_servings=int(_Servings or 0), drained_servings=0, created_at=_Now,
         )
 
 
 def _insert_receipt(_Conn, _EntryId, _State: str, *,
-                    original_servings: int, created_at: datetime) -> None:
+                    original_servings: int, drained_servings: int,
+                    created_at: datetime) -> None:
     # `_EntryId` may arrive as bytes (SQLite BINARY(16)) or str/UUID; feed it
     # back in the same shape (same pattern as the Recipe.id bind above).
     _EntryBind = _EntryId if isinstance(_EntryId, bytes) else str(_EntryId)
@@ -156,14 +149,15 @@ def _insert_receipt(_Conn, _EntryId, _State: str, *,
     _Conn.execute(
         text(
             'INSERT INTO "MealPlanReconcileReceipt" '
-            '(id, meal_plan_entry_id, state, original_servings, created_at) '
-            'VALUES (:id, :entry_id, :state, :servings, :created_at)'
+            '(id, meal_plan_entry_id, state, original_servings, drained_servings, created_at) '
+            'VALUES (:id, :entry_id, :state, :servings, :drained, :created_at)'
         ),
         {
             "id": _IdBind,
             "entry_id": _EntryBind,
             "state": _State,
             "servings": original_servings,
+            "drained": drained_servings,
             "created_at": created_at,
         },
     )

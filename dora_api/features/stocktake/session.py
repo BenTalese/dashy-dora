@@ -39,10 +39,12 @@ from typing import List
 from uuid import UUID
 
 from dora_api.domain.entities.stock_item import StockItem
+from dora_api.domain.entities.stock_level import StockLevel
 from dora_api.domain.entities.stock_location import StockLocation
 from dora_api.domain.location_breadcrumb import build_breadcrumb
 from dora_api.features.routers import STOCKTAKE_ROUTER
 from dora_api.features.stock_items.pantry_belief import PantryBelief
+from dora_api.features.stocktake.agree import agreed_level_id
 from dora_api.features.stocktake.queue_ranking import RANK_CONFIDENT
 from dora_api.features.stocktake.stocktake import (ENGAGEMENT_WINDOW_DAYS,
                                                    ranked_overdue,
@@ -78,6 +80,9 @@ class SessionItemDto:
     belief_band: str | None
     belief_confidence: str | None
     belief_reason: str | None
+    # Review rows only: the level "That's right" records. Sent back with the
+    # agreement, so it can be refused if it has moved since.
+    agreed_level_id: UUID | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +107,7 @@ def _item_dto(
     overdue_days: int,
     belief: PantryBelief | None,
     locations_by_id: dict[UUID, StockLocation],
+    agreed_level: UUID | None,
 ) -> SessionItemDto:
     return SessionItemDto(
         stock_item_id=item.id,
@@ -121,6 +127,7 @@ def _item_dto(
         belief_band=belief.believed_band if belief else None,
         belief_confidence=belief.confidence_band if belief else None,
         belief_reason=belief.reason if belief else None,
+        agreed_level_id=agreed_level,
     )
 
 
@@ -153,7 +160,12 @@ def get_stocktake_session():
 
     review: List[SessionItemDto] = []
     walk: List[SessionItemDto] = []
+    levels: List[StockLevel] = repo.get(StockLevel).all()
     for item, verdict in ranked:
+        # The split is the rank, not a second judgement. Chunk 5 already
+        # decided what "Dora is confident about this" means; re-deciding it
+        # here is how the two would drift.
+        in_review = verdict.rank == RANK_CONFIDENT
         dto = _item_dto(
             item,
             rank=verdict.rank,
@@ -161,11 +173,11 @@ def get_stocktake_session():
             overdue_days=days_by_item[item.id],
             belief=verdict.belief,
             locations_by_id=locations_by_id,
+            agreed_level=(
+                agreed_level_id(item, verdict.belief, levels) if in_review else None
+            ),
         )
-        # The split is the rank, not a second judgement. Chunk 5 already
-        # decided what "Dora is confident about this" means; re-deciding it
-        # here is how the two would drift.
-        (review if verdict.rank == RANK_CONFIDENT else walk).append(dto)
+        (review if in_review else walk).append(dto)
 
     # ── Sweep: what just left rotation ──────────────────────────────────
     swept = resolve_newly_swept(

@@ -187,6 +187,7 @@
                  render below (same as the other modes). -->
             <CookImageView
                 v-if="isImageMode"
+                ref="imageView"
                 :recipe-id="recipe.recipe_id"
                 :images="recipe.step_images ?? []"
                 :nav-size="navButtonSize"
@@ -680,6 +681,7 @@
     const ingredientsPanel = ref<InstanceType<typeof CookIngredientsPanel> | null>(null);
     const finishDialog = ref<InstanceType<typeof CookFinishDialog> | null>(null);
     const finishDialogOpen = ref(false);
+    const imageView = ref<InstanceType<typeof CookImageView> | null>(null);
 
     // generated beep via WebAudio. Stays silent if the
     // browser denies audio (PWA / iOS may require a user gesture before any
@@ -713,6 +715,7 @@
     // FU-943: the one timer belongs to the step that started it and keeps
     // running across step changes. Starting another step's timer replaces it.
     const timerStepIndex = ref<number | null>(null);
+    let timerPausedByFinish = false;
     const timerOnThisStep = computed(() => timerStepIndex.value === currentStepIndex.value);
     const timerElsewhere = computed(() =>
         timerStepIndex.value !== null && !timerOnThisStep.value && timerRemaining.value !== null,
@@ -731,9 +734,14 @@
     function resetTimer() {
         resetCookTimer();
         timerStepIndex.value = null;
+        timerPausedByFinish = false;
     }
 
     function nextStep() {
+        if (isImageMode.value) {
+            imageView.value?.next();
+            return;
+        }
         // no more per-step tick state; advancing just navigates
         // (or opens the finish flow when we've run out of steps).
         if (currentStepIndex.value < steps.value.length - 1) {
@@ -744,6 +752,10 @@
     }
 
     function prevStep() {
+        if (isImageMode.value) {
+            imageView.value?.previous();
+            return;
+        }
         if (currentStepIndex.value > 0) {
             currentStepIndex.value -= 1;
         }
@@ -754,11 +766,21 @@
     }
 
     function openFinish() {
+        if (finishDialogOpen.value) return;
+        timerPausedByFinish = timerRunning.value;
         pauseTimer();
         finishDialog.value?.show();
     }
 
+    // Backing out of Finish goes back to the cook as it was.
+    watch(finishDialogOpen, (open) => {
+        if (open || !timerPausedByFinish) return;
+        timerPausedByFinish = false;
+        resumeTimer();
+    });
+
     function exitCookMode() {
+        timerPausedByFinish = false;
         pauseTimer();
         // Through the composable (R-003) so a Piper `<audio>` stops with the
         // Web Speech voice — a raw `speechSynthesis.cancel()` left it playing
@@ -886,7 +908,9 @@
     // dialog and the panel's dialogs, and the keys never reached the `?`
     // cheatsheet. Blocked while any overlay is open — the overlay owns
     // Escape and the arrows then.
-    const overlayOpen = () => finishDialogOpen.value || (ingredientsPanel.value?.pickerOpen ?? false);
+    const overlayOpen = () => finishDialogOpen.value
+        || (ingredientsPanel.value?.pickerOpen ?? false)
+        || (imageView.value?.zoomOpen ?? false);
     useShortcut([
         { keys: 'arrowright', scope: 'Cook mode', description: 'Next step', handler: (e) => { if (overlayOpen()) return; e.preventDefault(); nextStep(); } },
         { keys: 'space', scope: 'Cook mode', description: 'Next step', handler: (e) => { if (overlayOpen()) return; e.preventDefault(); nextStep(); } },

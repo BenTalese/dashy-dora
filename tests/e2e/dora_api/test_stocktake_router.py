@@ -5,7 +5,7 @@
   POST /api/stock-items/<id>/check                — confirm level (bumps
                                                     last_checked_at, clears Push)
   POST /api/stock-items/<id>/snooze               — Push 3 days
-  POST /api/stocktake/bulk-check                  — body {ids}
+  POST /api/stocktake/bulk-check                  — body {items}
 
 The band/auto-tuning *logic* is unit-tested in `tests/test_stocktake_cadence.py`
 — this file drives the HTTP lifecycle only. A fresh item's overdue baseline is
@@ -14,13 +14,18 @@ item backdate `last_checked_at` via targeted SQL (the sanctioned state-setup
 escape hatch, see `tests/support.uuid_bind`).
 """
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import requests
 from sqlalchemy import text
 
 from dora_api.app import app, db
+from dora_api.domain.entities.shopping_list import ShoppingList, ShoppingListLine
+from dora_api.domain.entities.stock_item import StockItem
+from dora_api.domain.entities.stock_level_change import StockLevelChange
+from dora_api.persistence.field import EntityField
+from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from tests.factories import make_stock_item
 from tests.support import assert_problem, uuid_bind
 
@@ -281,31 +286,111 @@ def test__snooze_stock_item__UnknownItem__NotFound(api):
 #region ---------------- bulk-check ----------------
 
 
-def test__bulk_check__TwoOverdueItems__BothCheckedAndDequeued(api):
+def _level_id(sequence: int) -> str:
+    levels = requests.get(f"{BASE}/stock-levels").json()["items"]
+    return next(l for l in levels if l["sequence"] == sequence)["stock_level_id"]
+
+
+def _agree(item_ids: list[str], level_id: str) -> dict:
+    resp = requests.post(BULK_CHECK, json={
+        "items": [{"stock_item_id": i, "stock_level_id": level_id} for i in item_ids],
+    })
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def _item_dora_thinks_is_low() -> str:
+    """Recorded Stocked and last touched 24 days ago, bought every 30 days."""
+    item_id = make_stock_item(
+        stock_level_id=_stocked_level_id(), name=f"{_token()} tea",
+    )["stock_item_id"]
+    _set_inference(True)
+    now = datetime.now(UTC)
+    with app.app_context():
+        repo = SqlAlchemyRepository()
+        for days_ago in (24, 54, 84, 114):
+            bought_at = now - timedelta(days=days_ago)
+            shop = ShoppingList(
+                name="shop", created_at=bought_at, status="done", completed_at=bought_at,
+            )
+            repo.add(shop)
+            repo.flush()
+            repo.add(ShoppingListLine(
+                shopping_list_id=shop.id, stock_item_id=UUID(item_id),
+                is_ticked=True, quantity=1,
+            ))
+        item = repo.get(StockItem).by_id(UUID(item_id))
+        item.stock_level_last_updated = now - timedelta(days=24)
+        item.last_checked_at = None
+        repo.save_changes()
+    return item_id
+
+
+def _review_row(item_id: str) -> dict:
+    review = requests.get(SESSION).json()["review"]
+    return next(row for row in review if row["stock_item_id"] == item_id)
+
+
+def test__bulk_check__AgreeingWithTheRecordedLevel__ChecksAndDequeues(api):
     token = _token()
     first = _overdue_item(f"{token} oats")
     second = _overdue_item(f"{token} honey")
 
-    resp = requests.post(BULK_CHECK, json={"ids": [first, second]})
+    body = _agree([first, second], _stocked_level_id())
 
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == {"checked": 2}
+    assert body == {"checked": 2, "changed_ids": [], "stale_ids": [], "auto_added": None}
     queued = _queue_ids()
     assert first not in queued
     assert second not in queued
 
 
-def test__bulk_check__UnknownIds__CountsZeroRows(api):
-    resp = requests.post(BULK_CHECK, json={"ids": [str(uuid4())]})
+def test__bulk_check__DoraBelievesAnotherLevel__AgreeingSetsIt(api):
+    item_id = _item_dora_thinks_is_low()
+    row = _review_row(item_id)
+    assert row["belief_band"] == "low"
+    assert row["agreed_level_id"] == _level_id(1)
+    assert row["stock_level_id"] == _stocked_level_id()
 
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == {"checked": 0}
+    body = _agree([item_id], row["agreed_level_id"])
+
+    assert body["changed_ids"] == [item_id]
+    assert body["checked"] == 0
+    detail = requests.get(f"{BASE}/stock-items/{item_id}/detail").json()
+    assert detail["stock_level_id"] == _level_id(1)
+    assert detail["last_checked_at"] is not None
+    with app.app_context():
+        changes = SqlAlchemyRepository().get(StockLevelChange).all(
+            EntityField(StockLevelChange, "stock_item_id").eq(UUID(item_id))
+        )
+        assert [str(c.stock_level_id) for c in changes].count(_level_id(1)) == 1
 
 
-def test__bulk_check__EmptyIds__ValidationFailure(api):
-    resp = requests.post(BULK_CHECK, json={"ids": []})
+def test__bulk_check__LevelMovedSinceThePageLoaded__LeftAloneAndReportedStale(api):
+    item_id = _item_dora_thinks_is_low()
+    seen = _review_row(item_id)["agreed_level_id"]
+    out = _level_id(2)
+    assert requests.patch(
+        f"{BASE}/stock-items/{item_id}", json={"stock_level_id": out},
+    ).status_code in (200, 204)
 
-    assert_problem(resp, 400, field="ids")
+    body = _agree([item_id], seen)
+
+    assert body["stale_ids"] == [item_id]
+    assert body["changed_ids"] == []
+    detail = requests.get(f"{BASE}/stock-items/{item_id}/detail").json()
+    assert detail["stock_level_id"] == out
+
+
+def test__bulk_check__UnknownIds__Ignored(api):
+    body = _agree([str(uuid4())], _stocked_level_id())
+
+    assert body == {"checked": 0, "changed_ids": [], "stale_ids": [], "auto_added": None}
+
+
+def test__bulk_check__NoItems__ValidationFailure(api):
+    resp = requests.post(BULK_CHECK, json={"items": []})
+
+    assert_problem(resp, 400, field="items")
 
 
 #endregion bulk-check
@@ -322,6 +407,7 @@ SESSION_ITEM_KEYS = {
     "stock_location_name", "stock_location_breadcrumb",
     "cadence_band", "overdue_days", "is_essential",
     "check_rank", "belief_band", "belief_confidence", "belief_reason",
+    "agreed_level_id",
 }
 
 

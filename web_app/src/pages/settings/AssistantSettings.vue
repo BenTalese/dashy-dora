@@ -348,6 +348,7 @@
 </template>
 
 <script lang="ts" setup>
+    import { useConfirm } from 'src/composables/useConfirm';
     import BaseButton from 'src/components/BaseButton.vue';
     import BaseSelect from 'src/components/BaseSelect.vue';
     import { ICONS } from 'src/style/icons';
@@ -608,7 +609,15 @@
             await probe(p);
         }
     }
+    const { confirm } = useConfirm();
     async function onClearApiKey(p: LlmProviderName) {
+        const confirmed = await confirm({
+            title: 'Remove this API key?',
+            message: "Dora can't show it again. This provider stops working until you enter a new one.",
+            okLabel: 'Remove',
+            destructive: true,
+        });
+        if (!confirmed) return;
         if (await saveProvider(p, { clear_api_key: true })) {
             state[p].api_key = '';
             state[p].status = state[p].model ? 'unverified' : 'empty';

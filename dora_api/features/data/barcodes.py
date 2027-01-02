@@ -21,7 +21,6 @@ does live deal lookup.
 import base64
 import io
 import logging
-import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache

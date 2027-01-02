@@ -28,6 +28,7 @@ import { useMoneyEnabled } from 'src/composables/useMoneyEnabled';
 import type { ShoppingListDetail, ShoppingListLine } from 'src/models/shoppingList';
 import ShoppingListApiService, {
     type TrimToBudgetResult,
+    type UpdateLineCommand,
 } from 'src/services/api/shoppingListApiService';
 import { useShoppingListStore } from 'src/stores/shoppingListStore';
 import { describeApiError, isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
@@ -120,6 +121,7 @@ function createShoppingListDetail() {
         };
     });
 
+    let newestTrimRead = 0;
     async function refreshTrimStatus(): Promise<void> {
         // Only fetch when money features are on and the list has active lines
         // — the endpoint gracefully returns overshoot=0 when there's no budget,
@@ -131,16 +133,19 @@ function createShoppingListDetail() {
             return;
         }
         const id = listId.value;
+        const read = ++newestTrimRead;
+        // A list switch mid-flight must not paint A's banner onto B, and an
+        // older answer must not replace a newer one.
+        const isCurrent = () => id === listId.value && read === newestTrimRead;
         try {
             const result = await api.trimToBudgetAsync(id, {
                 mode: 'preview',
                 exclude_line_ids: [...trimState.excluded],
             });
-            // A list switch mid-flight must not paint A's banner onto B.
-            if (id === listId.value) applyTrimResult(result);
+            if (isCurrent()) applyTrimResult(result);
         } catch {
             // Non-fatal; the banner just stays hidden.
-            if (id === listId.value) trimState.loaded = true;
+            if (isCurrent()) trimState.loaded = true;
         }
     }
 
@@ -230,11 +235,36 @@ function createShoppingListDetail() {
         Object.assign(trimState, initialTrimState());
     }
 
+    // R-101: `detail` only takes the newest read, and never one that overlaps a
+    // line write, which would put the tick or quantity back to what it was.
+    let newestLoad = 0;
+    let newestRead = 0;
+    let lineWrites = 0;
+    let pendingLineWrites = 0;
+    let rereadOwed = false;
+
+    /** The one way to PATCH a line, so a read can tell it overlapped one. */
+    async function updateLineAsync(
+        forListId: string, lineId: string, command: UpdateLineCommand,
+    ): Promise<void> {
+        lineWrites += 1;
+        pendingLineWrites += 1;
+        try {
+            await api.updateLineAsync(forListId, lineId, command);
+        } finally {
+            lineWrites += 1;
+            pendingLineWrites -= 1;
+            if (rereadOwed && pendingLineWrites === 0) void refreshDetailQuietly();
+        }
+    }
+
     async function load() {
-        // The id this read is for: a list switch mid-flight starts another
-        // load, and this one's late answer must not paint over it.
+        // A list switch mid-flight starts another load, and this one's late
+        // answer must not paint over it.
         const id = listId.value;
         if (!id) return;
+        const thisLoad = ++newestLoad;
+        const read = ++newestRead;
         loading.value = true;
         loadError.value = null;
         // Clear the previous list's data so the user sees a loading spinner
@@ -243,14 +273,17 @@ function createShoppingListDetail() {
         detail.value = null;
         try {
             const result = await api.getDetailAsync(id);
-            if (id !== listId.value) return;
-            detail.value = result;
+            if (thisLoad !== newestLoad) return;
+            // A quiet re-read that started later may have landed first.
+            if (read === newestRead || detail.value === null) detail.value = result;
             primeVerdicts(id);
         } catch (err) {
-            if (id !== listId.value) return;
-            loadError.value = `Could not load list: ${describeApiError(err)}`;
+            if (thisLoad !== newestLoad) return;
+            if (detail.value === null) {
+                loadError.value = `Could not load list: ${describeApiError(err)}`;
+            }
         } finally {
-            if (id === listId.value) loading.value = false;
+            if (thisLoad === newestLoad) loading.value = false;
         }
         // refresh the trim-to-budget banner state as soon as the
         // list is available. Own try/catch inside; failures never bubble.
@@ -269,10 +302,24 @@ function createShoppingListDetail() {
     async function refreshDetailQuietly(): Promise<void> {
         const id = listId.value;
         if (!id) return;
+        const read = ++newestRead;
+        rereadOwed = false;
         try {
-            const result = await api.getDetailAsync(id);
-            // A list switch mid-flight: the new list's load owns `detail`.
-            if (id === listId.value) detail.value = result;
+            for (;;) {
+                const writesBefore = lineWrites;
+                const result = await api.getDetailAsync(id);
+                // A list switch mid-flight: the new list's load owns `detail`.
+                if (id !== listId.value || read !== newestRead) return;
+                if (pendingLineWrites > 0) {
+                    // The write re-reads once it lands.
+                    rereadOwed = true;
+                    return;
+                }
+                if (writesBefore === lineWrites) {
+                    detail.value = result;
+                    return;
+                }
+            }
         } catch {
             // Intentionally silent — see above.
         }
@@ -326,7 +373,7 @@ function createShoppingListDetail() {
         if (previous === next) return;
         line.quantity = next;
         try {
-            await api.updateLineAsync(listId.value, line.line_id, { quantity: next });
+            await updateLineAsync(listId.value, line.line_id, { quantity: next });
         } catch (err) {
             line.quantity = previous;
             if (!isAlreadyNotified(err)) {
@@ -374,6 +421,7 @@ function createShoppingListDetail() {
         resetTrim,
         load,
         refreshDetailQuietly,
+        updateLineAsync,
         refreshAll,
         refreshAllQuietly,
         setLineQuantity,

@@ -32,7 +32,8 @@ from dora_api.domain.entities.shopping_list import (SHOPPING_LIST_STATUS_DONE,
 from dora_api.domain.entities.stock_item import StockItem
 from dora_api.domain.entities.stock_item_waste_event import StockItemWasteEvent
 from dora_api.domain.entities.user import User
-from dora_api.features.app_settings.clock import household_today
+from dora_api.features.app_settings.clock import household_timezone, household_today
+from dora_api.features.app_settings.household_date import household_date
 from dora_api.features.shopping_lists._line_price import is_bought_line
 from dora_api.features.stock_items.pantry_belief import gather_beliefs_for_items
 from dora_api.infrastructure.utils import pluralize
@@ -188,6 +189,7 @@ def generate_likely_due(repository: SqlAlchemyRepository) -> list[Suggestion]:
         .in_(list(archived_lookup.keys()))
     )
     # Bucket completion dates per stock item.
+    tz = household_timezone(repository)
     by_item: dict[UUID, list[date]] = {}
     for line in lines:
         # R-061 / FU-768: a purchase is a ticked line on a finished list,
@@ -197,7 +199,9 @@ def generate_likely_due(repository: SqlAlchemyRepository) -> list[Suggestion]:
         lst = archived_lookup.get(line.shopping_list_id)
         if lst is None or lst.completed_at is None:
             continue
-        by_item.setdefault(line.stock_item_id, []).append(lst.completed_at.date())
+        by_item.setdefault(line.stock_item_id, []).append(
+            household_date(lst.completed_at, tz)
+        )
 
     # Pre-fetch names so we don't N+1.
     item_ids = list(by_item.keys())

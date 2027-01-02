@@ -334,10 +334,30 @@ function listOf(items: string[], max = 6): string {
     return `${items.slice(0, max).join(', ')}, +${items.length - max} more`;
 }
 
+// Typed on a phone, "where's" has a curly apostrophe. Same length, so an index
+// into the result is an index into the text.
+function normalise(text: string): string {
+    return text.toLowerCase().replace(/’/g, "'");
+}
+
+// Where `phrase` starts in `text` as whole words, or -1. Part of a word doesn't
+// count: "chicken" isn't "hi".
+function indexOfPhrase(text: string, phrase: string): number {
+    const isWordChar = (ch: string | undefined) => ch !== undefined && /[a-z0-9]/.test(ch);
+    const startsOnWord = isWordChar(phrase[0]);
+    let idx = text.indexOf(phrase);
+    while (idx >= 0) {
+        const clearBefore = !startsOnWord || !isWordChar(text[idx - 1]);
+        if (clearBefore && !isWordChar(text[idx + phrase.length])) return idx;
+        idx = text.indexOf(phrase, idx + 1);
+    }
+    return -1;
+}
+
 function extractAfter(text: string, keywords: string[]): string | null {
-    const lower = text.toLowerCase();
+    const lower = normalise(text);
     for (const kw of keywords) {
-        const idx = lower.indexOf(kw);
+        const idx = indexOfPhrase(lower, kw);
         if (idx >= 0) {
             const tail = text.slice(idx + kw.length).trim();
             // Strip trailing punctuation and common filler words.
@@ -431,6 +451,18 @@ function findUnit(token: string): Unit | null {
     return UNIT_BY_ALIAS.get(token.toLowerCase().trim()) ?? null;
 }
 
+function findUnitOrSingular(token: string): Unit | null {
+    return findUnit(token) ?? findUnit(token.replace(/s$/, ''));
+}
+
+// A unit can be two words ("fluid ounces"), so the match takes two and "oz
+// please" falls back to its first. Null when neither is a unit.
+function unitToken(raw: string): string | null {
+    const both = raw.trim();
+    const candidates = [both, both.split(/\s/)[0]!];
+    return candidates.find((t) => isGasMark(t) || findUnitOrSingular(t) !== null) ?? null;
+}
+
 function findDensity(name: string): number | null {
     const key = name.trim().toLowerCase();
     if (key in INGREDIENT_DENSITY_G_PER_ML) return INGREDIENT_DENSITY_G_PER_ML[key]!;
@@ -477,7 +509,22 @@ function crossConvert(value: number, from: Unit, to: Unit, ingredient: string | 
 }
 
 function formatResult(n: number): string {
-    return Math.abs(n) >= 100 ? n.toFixed(0) : n.toFixed(2).replace(/\.?0+$/, '');
+    const size = Math.abs(n);
+    if (size >= 100) return n.toFixed(0);
+    if (n === 0) return '0';
+    // Below 1, three significant figures: 1 g is 0.001 kg, not 0.
+    const decimals = size >= 1 ? 2 : Math.min(20, 2 - Math.floor(Math.log10(size)));
+    return n.toFixed(decimals).replace(/\.?0+$/, '');
+}
+
+// "<qty> <unit> to/in <unit>". The quantity is a whole number, decimal,
+// fraction (1/2) or mixed (1 1/2).
+const CONVERT_REGEX = /((?:\d+\s+)?\d+\/\d+|-?\d+(?:\.\d+)?)\s*([a-z°"]+(?:\s[a-z]+)?)\s*(?:=|\b(?:into|to|in)\b)\s*([a-z°"]+(?:\s[a-z]+)?)/;
+
+// Both sides have to be units: "add 2 eggs to my list" has the same shape.
+function isConversion(text: string): boolean {
+    const m = text.match(CONVERT_REGEX);
+    return m !== null && unitToken(m[2]!) !== null && unitToken(m[3]!) !== null;
 }
 
 function tryConvert(text: string): string | null {
@@ -492,8 +539,8 @@ function tryConvert(text: string): string | null {
         const [, toRaw, qtyRaw, fromRaw, ingredientRaw] = natural;
         const qty = qtyRaw ? parseQualitativeQty(qtyRaw) : 1;
         if (qty === null) return null;
-        const from = findUnit(fromRaw!) ?? findUnit(fromRaw!.replace(/s$/, ''));
-        const to = findUnit(toRaw!) ?? findUnit(toRaw!.replace(/s$/, ''));
+        const from = findUnitOrSingular(fromRaw!);
+        const to = findUnitOrSingular(toRaw!);
         if (!from || !to) return null;
         const ingredient = ingredientRaw?.trim() || null;
         const result = crossConvert(qty, from, to, ingredient);
@@ -513,15 +560,13 @@ function tryConvert(text: string): string | null {
     }
 
     // ── Form 1: "<qty> <unit> to/in <unit>" ──
-    // Amount: integer, decimal, fraction (1/2), or mixed (1 1/2). Unit can be
-    // multi-word ("us cup", "gas mark"). Connector: to / in / = / into.
-    const m = lower.match(/((?:\d+\s+)?\d+\/\d+|-?\d+(?:\.\d+)?)\s*([a-z°"]+(?:\s[a-z]+)?)\s*(?:to|in|=|into)\s*([a-z°"]+(?:\s[a-z]+)?)/);
+    const m = lower.match(CONVERT_REGEX);
     if (!m) return null;
     const [, valueStr, fromRaw, toRaw] = m;
     const value = parseAmount(valueStr!);
     if (value === null) return null;
-    const fromTok = fromRaw!.trim();
-    const toTok = toRaw!.trim();
+    const fromTok = unitToken(fromRaw!) ?? fromRaw!.trim();
+    const toTok = unitToken(toRaw!) ?? toRaw!.trim();
 
     // Gas mark special-case: lookup table both directions.
     if (isGasMark(fromTok)) {
@@ -543,15 +588,15 @@ function tryConvert(text: string): string | null {
         return `${valueStr} ${fromTok} ≈ gas mark ${cToGasMark(celsius)}.`;
     }
 
-    const from = findUnit(fromTok) ?? findUnit(fromTok.replace(/s$/, ''));
-    const to = findUnit(toTok) ?? findUnit(toTok.replace(/s$/, ''));
+    const from = findUnitOrSingular(fromTok);
+    const to = findUnitOrSingular(toTok);
     if (!from || !to) return null;
     if (from.dimension !== to.dimension) {
-        return `Those don't match up: ${fromRaw} is ${from.dimension}, ${toRaw} is ${to.dimension}.`;
+        return `Those don't match up: ${fromTok} is ${from.dimension}, ${toTok} is ${to.dimension}.`;
     }
     const result = to.fromBase(from.toBase(value));
     const rounded = formatResult(result);
-    return `${valueStr} ${fromRaw} ≈ ${rounded} ${toRaw}.`;
+    return `${valueStr} ${fromTok} ≈ ${rounded} ${toTok}.`;
 }
 
 // ── Substitution table ────────────────────────────────────────────────
@@ -574,8 +619,7 @@ function trySubstitute(query: string): string | null {
 // Basic mode is the default experience — so it gets the single highest-value
 // action verb here: "add milk", "buy eggs and bread", "need to buy rice".
 // The verb is parsed here (pure); DoraChat resolves the names against the
-// pantry and performs the add via the same composable the contextual chip
-// uses, so notifications + gating stay consistent.
+// pantry and performs the add.
 //
 // Longest triggers first so a bare "add to my list" (no item) strips clean
 // to nothing and the handler prompts for an item, while "add milk" keeps the
@@ -610,13 +654,8 @@ export function extractAddToListItems(text: string): string[] {
 // ── Intent registry ────────────────────────────────────────────────────
 // ORDER MATTERS. Narrower / data-driven intents first; broad keyword
 // catches (greet, fallback) last.
-// Convert intent's matcher needs a real "<number> <unit> to/in <unit>" shape
-// or an explicit conversion phrase — otherwise short keyword tokens like
-// ' to g' wrongly fire on natural phrases ("what's about to go off this
-// week" → 'about to g_o' contains ' to g'). Tested against detectIntent
-// separately from the generic substring matches.
-const CONVERT_NUMERIC_REGEX = /\d+\s*\.?\d*\s*[a-z°]+\s+(?:to|in|into)\s+[a-z°]+/i;
-
+// `matches` are whole words or phrases (see `indexOfPhrase`), so list a plural
+// or another form when it should count too.
 export const INTENTS: ReadonlyArray<{
     id: DoraIntentId;
     label: string;
@@ -628,21 +667,20 @@ export const INTENTS: ReadonlyArray<{
     {
         id: 'convert',
         label: 'Convert units',
-        // Keep only the safe long phrases — the numeric pattern handles
-        // anything shaped like "200g to oz" via extraMatch below.
+        // Anything shaped like "200g to oz" is `isConversion`'s.
         matches: [
-            'convert ',
+            'convert',
             'how many ml', 'how many grams', 'how many cups',
             'how many ounces', 'how many tbsp', 'how many tsp',
             'celsius to', 'fahrenheit to', '°c to', '°f to',
         ],
-        extraMatch: (text) => CONVERT_NUMERIC_REGEX.test(text),
+        extraMatch: isConversion,
     },
     {
         id: 'substitute',
         label: 'Find a substitute',
         matches: ['substitute for', 'sub for', 'instead of', 'replacement for',
-                  'replace ', 'can i use', "don't have", 'no eggs', 'no butter',
+                  'replace', 'can i use', "don't have", 'no eggs', 'no butter',
                   'no milk', 'ran out of'],
     },
     {
@@ -686,17 +724,16 @@ export const INTENTS: ReadonlyArray<{
             'find a recipe', 'find recipes', 'find me a recipe',
             'i need a recipe', 'i want a recipe', 'i need recipes',
             'show me recipes', 'show me a recipe', 'recipe ideas',
-            'meal idea',
+            'meal idea', 'meal ideas',
             // Bare 'recipe'/'recipes' so adjective forms route here
             // ("i need a vegetarian recipe", "italian recipes"). Safe:
             // convert / substitute / add_to_list / where_is all sit earlier
             // in INTENTS and win when they legitimately mention a recipe.
             'recipe', 'recipes',
-            // Meal-time "ideas" phrasings (FU-150 intent). Singular substrings
-            // match the plural too ("any breakfast ideas" includes
-            // "breakfast idea").
-            'breakfast idea', 'lunch idea', 'brunch idea',
-            'snack idea', 'dessert idea',
+            // Meal-time "ideas" phrasings (FU-150 intent).
+            'breakfast idea', 'breakfast ideas', 'lunch idea', 'lunch ideas',
+            'brunch idea', 'brunch ideas', 'snack idea', 'snack ideas',
+            'dessert idea', 'dessert ideas',
         ],
     },
     {
@@ -705,7 +742,7 @@ export const INTENTS: ReadonlyArray<{
         matches: ["what's for dinner", 'what for dinner', 'dinner idea',
                   'dinner ideas', 'feed me', "i'm hungry", 'im hungry',
                   'hungry', 'what should i cook', 'what can i cook',
-                  'cook something', 'meal idea'],
+                  'cook something'],
     },
     {
         id: 'low_stock',
@@ -716,7 +753,7 @@ export const INTENTS: ReadonlyArray<{
     {
         id: 'expiring',
         label: "What's expiring?",
-        matches: ['expiring', 'expire', 'expired', 'about to go off',
+        matches: ['expiring', 'expire', 'expires', 'expired', 'about to go off',
                   'going off', 'use by', 'use it up', 'going bad'],
     },
     {
@@ -737,7 +774,7 @@ export const INTENTS: ReadonlyArray<{
         id: 'weeks_meals',
         label: "This week's meals",
         matches: ["what's the plan", "whats the plan", 'this week', 'the week',
-                  'meal plan', 'next dinner', 'next meal', 'whats next',
+                  'this weekend', 'the weekend', 'meal plan', 'meal plans', 'next dinner', 'next meal', 'whats next',
                   "what's next", 'upcoming meals'],
     },
     {
@@ -754,22 +791,23 @@ export const INTENTS: ReadonlyArray<{
     {
         id: 'joke',
         label: 'Tell me a joke',
-        matches: ['joke', 'make me laugh', 'tell me a joke', 'pun', 'one-liner'],
+        matches: ['joke', 'jokes', 'make me laugh', 'pun', 'puns', 'one-liner', 'one-liners'],
     },
     {
         id: 'food_fact',
         label: 'Random food fact',
-        matches: ['fact', 'food fact', 'trivia', 'random fact'],
+        matches: ['fact', 'facts', 'trivia'],
     },
     {
         id: 'tell_me_something',
         label: 'Tell me something',
-        matches: ['tell me', 'random', 'something', 'fun', 'bored'],
+        matches: ['tell me', 'random', 'something', 'fun', 'funny', 'bored'],
     },
     {
         id: 'guides',
         label: 'Open the guides',
-        matches: ['guide', 'guides', 'docs', 'documentation', 'manual', 'tutorial'],
+        matches: ['guide', 'guides', 'docs', 'documentation', 'manual', 'manuals',
+                  'tutorial', 'tutorials'],
     },
     {
         id: 'stuck',
@@ -813,8 +851,7 @@ export const INTENTS: ReadonlyArray<{
         id: 'insult',
         label: "I'm just teasing",
         matches: [
-            'you suck', 'you stink', 'you’re bad', "you're bad",
-            'you’re useless', "you're useless", 'you’re terrible',
+            'you suck', 'you stink', "you're bad", "you're useless",
             "you're terrible", 'i hate you', 'hate you dora',
             'dumb bot', 'stupid bot', 'bad bot', 'worst bot',
             'shut up dora', 'shutup dora', 'go away dora',
@@ -825,11 +862,10 @@ export const INTENTS: ReadonlyArray<{
         label: 'Compliment Dora',
         matches: [
             'thank you', 'thanks', 'ty dora', 'love you', 'love ya', 'ily',
-            'you rock', 'you’re great', "you're great", 'you are great',
-            'you’re the best', "you're the best", 'good job', 'well done',
+            'you rock', "you're great", 'you are great', "you're the best", 'good job', 'well done',
             'nice work', 'good bot', 'best bot', 'amazing', 'awesome',
             'brilliant', 'fantastic', 'wonderful', 'genius', 'goated',
-            "you're a legend", 'youre a legend', 'legend',
+            "you're a legend", 'youre a legend', 'legend', 'legends',
         ],
     },
     {
@@ -840,7 +876,7 @@ export const INTENTS: ReadonlyArray<{
     {
         id: 'greet',
         label: 'Hi Dora!',
-        matches: ['hi', 'hello', 'hey', 'yo dora', 'gday', "g'day", 'howdy', 'morning', 'evening'],
+        matches: ['hi', 'hiya', 'hello', 'hey', 'heya', 'yo dora', 'gday', "g'day", 'howdy', 'morning', 'evening'],
     },
 ];
 
@@ -862,11 +898,11 @@ export function labelFor(id: DoraIntentId): string {
 }
 
 export function detectIntent(text: string): DoraIntentId {
-    const lower = text.toLowerCase().trim();
+    const lower = normalise(text).trim();
     if (!lower) return 'greet';
     for (const intent of INTENTS) {
         if (intent.extraMatch?.(lower)) return intent.id;
-        if (intent.matches.some((m) => lower.includes(m))) return intent.id;
+        if (intent.matches.some((m) => indexOfPhrase(lower, m) >= 0)) return intent.id;
     }
     return 'fallback';
 }
@@ -1300,7 +1336,7 @@ export async function runIntent(
 
         case 'substitute': {
             const query = rawText
-                ? extractAfter(rawText, ['substitute for', 'sub for', 'instead of', 'replacement for', 'replace', "don't have", 'no ', 'ran out of'])
+                ? extractAfter(rawText, ['substitute for', 'sub for', 'instead of', 'replacement for', 'replace', "don't have", 'no', 'ran out of'])
                 : null;
             const result = query ? trySubstitute(query) : null;
             if (!result) {

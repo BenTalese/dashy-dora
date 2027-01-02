@@ -5,6 +5,8 @@ import LocationApiService, {
     type UpdateLocationCommand
 } from 'src/services/api/locationApiService';
 import { forgetDeletedLocations } from 'src/composables/useStockFilters';
+import { createLatestLoad } from 'src/helpers/latestLoad';
+import { describeApiError } from 'src/services/errorHandling/apiErrorHandler';
 import { useStockItemStore } from 'src/stores/stockItemStore';
 import { computed, readonly, ref } from 'vue';
 
@@ -17,31 +19,31 @@ export const useLocationStore = defineStore('location', () => {
     const loading = ref(false);
     const loadError = ref<string | null>(null);
 
-    let hydrated = false;
-    let inflight: Promise<void> | null = null;
+    const list = createLatestLoad(
+        () => api.getTreeAsync(),
+        (nodes) => { tree.value = nodes; },
+    );
 
-    const refreshAsync = async () => {
+    /** A failed load lands in `loadError` rather than rejecting. */
+    const reportedAsync = async (load: () => Promise<void>): Promise<void> => {
         loading.value = true;
         loadError.value = null;
         try {
-            tree.value = await api.getTreeAsync();
-            hydrated = true;
+            await load();
         } catch (err) {
-            loadError.value = String(err);
+            loadError.value = describeApiError(err) || "Couldn't load your locations.";
         } finally {
             loading.value = false;
         }
     };
 
-    /** R-016 — lazy hydration. Use this in `onMounted` when you need the
-     *  location tree populated but don't care about a forced refresh.
-     *  Call `refreshAsync` directly for an explicit refetch (post-mutation,
-     *  pull-to-refresh, explicit reload). */
-    const ensureLoadedAsync = (): Promise<void> => {
-        if (hydrated) return Promise.resolve();
-        inflight ??= refreshAsync().finally(() => { inflight = null; });
-        return inflight;
-    };
+    /** An explicit refetch (post-mutation, pull-to-refresh). */
+    const refreshAsync = () => reportedAsync(list.refreshAsync);
+
+    /** R-016: lazy hydration, for when a page needs the tree populated but
+     *  doesn't care about a forced refresh. */
+    const ensureLoadedAsync = (): Promise<void> =>
+        (list.loaded.value ? Promise.resolve() : reportedAsync(list.ensureLoadedAsync));
 
     const createAsync = async (command: CreateLocationCommand) => {
         await api.createAsync(command);
@@ -126,6 +128,13 @@ export const useLocationStore = defineStore('location', () => {
         return path;
     };
 
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        list.reset();
+        tree.value = [];
+        loadError.value = null;
+    };
+
     return {
         // Plain ref (not readonly): consumers walk the tree through helpers
         // typed as mutable LocationNode.
@@ -138,7 +147,8 @@ export const useLocationStore = defineStore('location', () => {
         updateAsync,
         deleteAsync,
         findNode,
-        breadcrumb
+        breadcrumb,
+        reset,
     };
 });
 

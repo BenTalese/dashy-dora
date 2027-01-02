@@ -120,6 +120,15 @@ def _coerce_to_date(value: Any, day_first: bool = True) -> date | None:
     raise ValueError(f"Could not parse '{value}' as a date.")
 
 
+def _decode_csv(data: bytes) -> str:
+    """Excel's plain "CSV" is Windows-1252; its "CSV UTF-8" starts with a BOM."""
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # Five byte values mean nothing in Windows-1252.
+        return data.decode("cp1252", errors="replace")
+
+
 def _read_sheets(path: str, filename: str) -> dict[str, list[list[Any]]]:
     """Returns {sheet_name: [row_0, row_1, ...]} for any supported format.
     Row 0 is the header row. Cells preserve their original Python types
@@ -130,10 +139,7 @@ def _read_sheets(path: str, filename: str) -> dict[str, list[list[Any]]]:
         # CSVs are single-sheet; we synthesise one named after the file.
         with open(path, "rb") as raw:
             data = raw.read()
-        # UTF-8 with BOM is common from Excel; sniff and strip.
-        if data.startswith(b"\xef\xbb\xbf"):
-            data = data[3:]
-        text = data.decode("utf-8", errors="replace")
+        text = _decode_csv(data)
         reader = csv.reader(io.StringIO(text))
         rows = _strip_comment_rows([row for row in reader])
         sheet_name = os.path.basename(filename) or "csv"

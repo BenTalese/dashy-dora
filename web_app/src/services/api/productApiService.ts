@@ -1,13 +1,20 @@
 import type { Product } from 'src/models/product';
-import type { CreatedResponse } from './axiosHttpClient';
 import AxiosHttpClient from './axiosHttpClient';
 import { FilterOperator, SortOrder, createQueryString, fetchAllPages, type Page } from './queryStringBuilder';
+
+export type CreateProductResponse = {
+    id: string;
+    /** False when the same store, name and size was already saved. */
+    created: boolean;
+    /** That saved product took the new price. */
+    offer_appended: boolean;
+};
 
 export default class ProductApiService {
     private httpClient = new AxiosHttpClient();
 
-    createAsync = async (productToCreate: CreateProductCommand): Promise<CreatedResponse> =>
-        await this.httpClient.post<CreatedResponse>('/products', productToCreate);
+    createAsync = async (productToCreate: CreateProductCommand): Promise<CreateProductResponse> =>
+        await this.httpClient.post<CreateProductResponse>('/products', productToCreate);
 
     /** Every saved product, paged: My products, Price history and the list
      *  page all filter client-side over the store, so one default page of 50

@@ -27,6 +27,9 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 _LOGGER = logging.getLogger(__name__)
 
+# Per network step (connect, each reply), so a silent mail server fails the send.
+_SMTP_TIMEOUT_SECONDS = 15
+
 
 _TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "email_templates"
 _env = Environment(
@@ -166,7 +169,7 @@ def send_email(
     message["To"] = to
 
     context = ssl.create_default_context()
-    with smtplib.SMTP(cfg.host, cfg.port) as server:
+    with smtplib.SMTP(cfg.host, cfg.port, timeout=_SMTP_TIMEOUT_SECONDS) as server:
         server.ehlo()
         if cfg.use_tls:
             server.starttls(context=context)

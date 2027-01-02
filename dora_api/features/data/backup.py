@@ -23,7 +23,14 @@ from sqlalchemy import select
 
 from dora_api.app import db
 from dora_api.domain.entities.user import User
-from dora_api.features.data.restore_shared import SECTIONS, SECTION_BY_BACKUP_KEY
+from dora_api.features.app_settings.clock import household_timezone
+from dora_api.features.app_settings.household_date import household_date
+from dora_api.features.data.restore_shared import (
+    SECTION_BY_BACKUP_KEY,
+    SECTIONS,
+    Section,
+    table_for,
+)
 from dora_api.infrastructure.ports import Repository
 
 
@@ -76,44 +83,20 @@ def _encode_value(value: Any) -> Any:
     return value
 
 
-def _parent_first(table, rows: list) -> list:
-    """Rows of a self-referencing table (a location under a location, a
-    sub-step under a step) ordered so every parent precedes its children.
-    Restore resolves a self-FK against the rows already inserted, so a child
-    dumped first lost its parent (FU-955). Rows in a cycle, which the app
-    never writes, keep their original order at the end."""
-    self_fks = [
-        c.name for c in table.columns
-        if any(fk.column.table is table for fk in c.foreign_keys)
+def _dump_section(section: Section) -> list[dict[str, Any]]:
+    columns = [
+        c for c in table_for(section.backup_key).columns
+        if c.name not in section.excluded_columns
     ]
-    if not self_fks:
-        return rows
-    ordered: list = []
-    placed: set = set()
-    pending = list(rows)
-    while pending:
-        ready = [
-            r for r in pending
-            if all(r._mapping[col] is None or r._mapping[col] in placed for col in self_fks)
-        ]
-        if not ready:
-            ordered.extend(pending)
-            break
-        for r in ready:
-            ordered.append(r)
-            placed.add(r._mapping["id"])
-        pending = [r for r in pending if r._mapping["id"] not in placed]
-    return ordered
-
-
-def _dump_table(table_name: str, excluded_columns: frozenset[str]) -> list[dict[str, Any]]:
-    table = db.metadata.tables[table_name]
-    rows = _parent_first(table, db.session.execute(select(table)).all())
-    column_names = [c.name for c in table.columns if c.name not in excluded_columns]
-    indices = [i for i, c in enumerate(table.columns) if c.name not in excluded_columns]
+    # A fixed order, readable in the restore preview.
+    table = table_for(section.backup_key)
+    order = [table.c[name] for name in ("sequence", "name", "start_date") if name in table.columns]
+    query = select(*columns).order_by(*order, *table.primary_key.columns)
+    if section.dump_filter is not None:
+        query = query.where(section.dump_filter())
     return [
-        {column_names[k]: _encode_value(row[indices[k]]) for k in range(len(column_names))}
-        for row in rows
+        {column.name: _encode_value(value) for column, value in zip(columns, row)}
+        for row in db.session.execute(query)
     ]
 
 
@@ -152,9 +135,7 @@ class GetBackupHandler:
         for section in SECTIONS:
             if section.backup_key not in selected_keys:
                 continue
-            payload[section.backup_key] = _dump_table(
-                section.table_name, section.excluded_columns,
-            )
+            payload[section.backup_key] = _dump_section(section)
 
-        filename = f"dora-backup-{now_utc.date().isoformat()}.json"
+        filename = f"dora-backup-{household_date(now_utc, household_timezone(self.repository)).isoformat()}.json"
         return BackupResult(payload=payload, filename=filename, exported_at=now_utc)

@@ -5,12 +5,11 @@ not sub-recipes). Sections aren't required: a recipe with zero sections
 renders the same as it always did, with all ingredients/steps in the
 implicit "main" group.
 
-`replace_sections_for_recipe` is the single write path — wipes existing
-sections and re-inserts from the request shape. Replace semantics match
-how ingredients + steps are handled on the same endpoint. Because the FK
-on RecipeIngredient.section_id / RecipeStep.section_id is ON DELETE SET
-NULL, deleting a section keeps its rows (just unsectioned) — the
-ingredients/steps replace path is the only thing that re-pins them.
+`replace_sections_for_recipe` is the single write path: the request is the
+full set. A section the request names by its saved id keeps that id, so the
+steps in it stay in it when a save doesn't resend them. Because the FK on
+RecipeIngredient.section_id / RecipeStep.section_id is ON DELETE SET NULL,
+deleting a section keeps its rows (just unsectioned).
 """
 from collections import defaultdict
 from dataclasses import dataclass
@@ -24,9 +23,9 @@ from dora_api.app import db
 @dataclass(slots=True)
 class SectionWrite:
     """Wire shape for a single section on create/update. `client_id` is
-    an arbitrary key the client uses to point its ingredients + steps at
-    this section before the server has assigned a real UUID. The helper
-    returns a client_id → real id map so the caller can rewrite the
+    the saved section's id, or an arbitrary key the client uses to point its
+    ingredients + steps at a new section before the server has assigned a
+    real UUID. The helper returns a client_id → real id map so the caller can rewrite the
     ingredient/step payloads."""
     client_id: object
     sequence: int
@@ -35,10 +34,6 @@ class SectionWrite:
 
 def _section_table():
     return db.metadata.tables["RecipeSection"]
-
-
-def _ingredient_table():
-    return db.metadata.tables["RecipeIngredient"]
 
 
 def _step_table():
@@ -81,7 +76,7 @@ def get_section_count_for_recipes(recipe_ids: list[UUID]) -> dict[UUID, int]:
 def replace_sections_for_recipe(
     recipe_id: UUID, sections: list[SectionWrite]
 ) -> dict[object, UUID]:
-    """Wipe and re-insert the recipe's sections. Returns a
+    """Make `sections` the recipe's full set. Returns a
     `client_id → real UUID` map so the caller can rewrite section
     references inside the ingredient/step payloads before they're
     written. An empty list clears all sections (all rows fall back to
@@ -93,22 +88,21 @@ def replace_sections_for_recipe(
         raise ValueError("Every section must have a distinct client_id.")
 
     table = _section_table()
-    db.session.execute(table.delete().where(table.c.recipe_id == recipe_id))
+    saved_ids = {str(row["id"]): row["id"] for row in get_sections_for_recipe(recipe_id)}
+    client_to_id: dict[object, UUID] = {}
+    added: list[dict] = []
+    for section in sections:
+        section_id = saved_ids.pop(str(section.client_id), None)
+        values = {"sequence": section.sequence, "name": section.name.strip()}
+        if section_id is not None:
+            db.session.execute(table.update().where(table.c.id == section_id).values(values))
+        else:
+            section_id = uuid4()
+            added.append({"id": section_id, "recipe_id": recipe_id, **values})
+        client_to_id[section.client_id] = section_id
 
-    if not sections:
-        return {}
-
-    client_to_id: dict[object, UUID] = {s.client_id: uuid4() for s in sections}
-    db.session.execute(
-        table.insert(),
-        [
-            {
-                "id": client_to_id[s.client_id],
-                "recipe_id": recipe_id,
-                "sequence": s.sequence,
-                "name": s.name.strip(),
-            }
-            for s in sections
-        ],
-    )
+    if saved_ids:
+        db.session.execute(table.delete().where(table.c.id.in_(list(saved_ids.values()))))
+    if added:
+        db.session.execute(table.insert(), added)
     return client_to_id

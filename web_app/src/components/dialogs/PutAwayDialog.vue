@@ -130,7 +130,7 @@
     import { useStockItemStore } from 'src/stores/stockItemStore';
     import type { LocationNode } from 'src/models/location';
     import type { ShoppingListLine } from 'src/models/shoppingList';
-    import { isAlreadyNotified } from 'src/services/errorHandling/apiErrorHandler';
+    import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
 
     const props = defineProps<{
         modelValue: boolean;
@@ -280,7 +280,7 @@
                 $q.notify({
                     type: 'negative',
                     message: 'Couldn\'t save the location. Try again.',
-                    caption: String(err),
+                    caption: toastCaption(err),
                 });
             }
         } finally {

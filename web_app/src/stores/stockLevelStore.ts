@@ -1,4 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
+import { createLatestLoad } from 'src/helpers/latestLoad';
 import { STOCKED_SEQUENCE } from 'src/helpers/stockStatus';
 import type { StockLevel } from 'src/models/stockLevel';
 import StockLevelApiService from 'src/services/api/stockLevelApiService';
@@ -11,25 +12,16 @@ export const useStockLevelStore = defineStore('stockLevel', () => {
     //#region Stock Levels
 
     const stockLevels: Ref<StockLevel[]> = ref([]);
-    let hydrated = false;
-    let inflight: Promise<void> | null = null;
-
-    const getStockLevelsAsync = (): Promise<void> =>
-        stockLevelApiService
-            .getAllPagesAsync()
-            .then((items) => {
-                stockLevels.value = [...items].sort((sl1, sl2) => sl1.sequence - sl2.sequence);
-                hydrated = true;
-            });
+    const list = createLatestLoad(
+        () => stockLevelApiService.getAllPagesAsync(),
+        (items) => { stockLevels.value = [...items].sort((sl1, sl2) => sl1.sequence - sl2.sequence); },
+    );
+    const getStockLevelsAsync = list.refreshAsync;
 
     /** R-016 — lazy hydration. Returns the cached collection if it's already
      *  populated, dedupes concurrent first-time loads. Force a refetch by
      *  calling `getStockLevelsAsync` directly. */
-    const ensureLoadedAsync = (): Promise<void> => {
-        if (hydrated) return Promise.resolve();
-        inflight ??= getStockLevelsAsync().finally(() => { inflight = null; });
-        return inflight;
-    };
+    const ensureLoadedAsync = list.ensureLoadedAsync;
 
     /** The most-stocked level ("Restock" / "Mark stocked" set this). Matched by
      *  sequence, never by name or list position (R-003). */
@@ -40,12 +32,19 @@ export const useStockLevelStore = defineStore('stockLevel', () => {
 
     //#endregion Stock Levels
 
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        list.reset();
+        stockLevels.value = [];
+    };
+
     return {
         stockLevels: readonly(stockLevels),
         levelById,
         stockedLevel,
         getStockLevelsAsync,
-        ensureLoadedAsync
+        ensureLoadedAsync,
+        reset,
     };
 });
 

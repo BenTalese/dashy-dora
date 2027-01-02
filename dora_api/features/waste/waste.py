@@ -246,7 +246,9 @@ class LogWasteEventHandler:
     def __init__(self, repository: Repository) -> None:
         self.repository = repository
 
-    def handle(self, request: LogWasteEventRequest) -> LogWasteEventResponse:
+    def handle(self, request: LogWasteEventRequest, *, commit: bool = True) -> LogWasteEventResponse:
+        """`commit=False` leaves the save to a bulk caller (one commit per
+        request, FU-713)."""
         if request.reason not in WASTE_REASON_VALUES:
             return LogWasteEventResponse(invalid_reason=True)
 
@@ -261,7 +263,8 @@ class LogWasteEventHandler:
             occurred_at=datetime.now(timezone.utc),
         )
         self.repository.add(event)
-        self.repository.save_changes()
+        if commit:
+            self.repository.save_changes()
         return LogWasteEventResponse(event_id=event.id)
 
 
@@ -390,7 +393,8 @@ class BulkLogWasteHandler:
         logged: list[BulkLoggedEvent] = []
         missing: list[UUID] = []
 
-        for stock_item_id in request.stock_item_ids:
+        # A repeated id is one item binned once.
+        for stock_item_id in dict.fromkeys(request.stock_item_ids):
             # Read the expiry BEFORE logging: the clear below wipes it, and
             # the Undo payload needs the old value.
             item: StockItem | None = self.repository.get(StockItem).by_id(stock_item_id)
@@ -402,14 +406,14 @@ class BulkLogWasteHandler:
             response = log_handler.handle(LogWasteEventRequest(
                 stock_item_id=stock_item_id,
                 reason=request.reason,
-            ))
+            ), commit=False)
             if response.event_id is None:
                 missing.append(stock_item_id)
                 continue
 
             if request.clear_expiry and previous_expiry is not None:
                 update_handler.handle(
-                    UpdateStockItemRequest(expiry_date=None), stock_item_id,
+                    UpdateStockItemRequest(expiry_date=None), stock_item_id, commit=False,
                 )
 
             logged.append(BulkLoggedEvent(
@@ -420,6 +424,7 @@ class BulkLogWasteHandler:
                 ),
             ))
 
+        self.repository.save_changes()
         return BulkLogWasteResponse(logged=logged, missing_ids=missing)
 
 
@@ -488,7 +493,7 @@ class BulkDeleteWasteHandler:
         deleted = 0
         restored = 0
 
-        for entry in request.events:
+        for entry in {e.event_id: e for e in request.events}.values():
             event: StockItemWasteEvent | None = (
                 self.repository.get(StockItemWasteEvent).by_id(entry.event_id)
             )
@@ -502,12 +507,10 @@ class BulkDeleteWasteHandler:
             if entry.restore_expiry_date is not None and stock_item_id is not None:
                 update_handler.handle(
                     UpdateStockItemRequest(expiry_date=entry.restore_expiry_date),
-                    stock_item_id,
+                    stock_item_id, commit=False,
                 )
                 restored += 1
 
-        # One commit for the removals (R-031); each expiry restore above
-        # commits through the update handler's own write path.
         self.repository.save_changes()
         return BulkDeleteWasteResponse(deleted_count=deleted, restored_count=restored)
 

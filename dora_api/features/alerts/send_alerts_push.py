@@ -7,13 +7,13 @@ same source the in-app hub and email digest read), then pushes every
 `AlertInteraction.last_pushed_at`) to every browser the user has
 subscribed.
 
-Dedup: stale-flag cleanup at the top of each user's iteration resets
-`last_pushed_at` for any key that's no longer in the user's known set,
-so a later re-fire pushes fresh. This is now the only delivery channel
-with a dedup column — the email digest and its `last_emailed_at`
-sibling were cut at Step-0 Q4.
+Dedup: an alert is marked once at least one device took it, so a run that
+reached nobody is retried on the next one. The top of each user's turn clears
+`last_pushed_at` for any alert they no longer have, so a later re-fire pushes
+fresh. The daily brief and the deals email keep their marks in the same column
+under their own keys; this job leaves those alone.
 
-When a push fails permanently (HTTP 404/410 — browser unregistered or
+When a push fails permanently (HTTP 404/410: browser unregistered or
 permission revoked), the subscription row is deleted so we don't keep
 retrying it forever.
 """
@@ -24,15 +24,16 @@ from datetime import datetime, timezone
 from typing import Callable
 from uuid import UUID
 
-from dora_api.app import app
+from dora_api.app import app, db
 from dora_api.domain.entities.alert_interaction import AlertInteraction
 from dora_api.domain.entities.push_subscription import PushSubscription
 from dora_api.features.alerts import _ledger as ledger
+from dora_api.features.alerts._delivery import mark_sent, push_to_devices
+from dora_api.features.alerts.alert_key import is_digest_key
 from dora_api.features.alerts.alert_kinds import TIER_ACTIONABLE
 from dora_api.features.alerts.get_alerts import (AlertDto, AlertsDto,
                                                  GetAlertsHandler)
-from dora_api.infrastructure.push_sender import (PushGoneError, is_configured,
-                                                 send_push)
+from dora_api.infrastructure.push_sender import is_configured, send_push
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 
 _LOGGER = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ def send_alerts_push(
                 try:
                     sent += _process_user(repository, user_id, subs, now, _send_push)
                 except Exception as exc:  # noqa: BLE001
+                    db.session.rollback()
                     _LOGGER.warning(
                         "alerts_push: user %s failed: %s", user_id, exc,
                     )
@@ -91,13 +93,12 @@ def _process_user(
 
     interactions_by_key = ledger.interactions_by_key(repository, user_id)
 
-    # Stale-flag cleanup: any prior push-stamp for a key the user no
-    # longer has resets, so a future re-fire pushes fresh.
-    dirty = False
+    # An alert the user no longer has loses its mark, so it pushes again if it
+    # comes back. Only this job's own marks: the digests keep theirs.
     for key, row in interactions_by_key.items():
-        if row.last_pushed_at is not None and key not in current_keys:
+        if row.last_pushed_at is not None and key not in current_keys and not is_digest_key(key):
             row.last_pushed_at = None
-            dirty = True
+    repository.save_changes()
 
     # Only push **actionable** alerts (PROPOSAL_ALERTS §3.5: push is for
     # things that need a response; FYI nudges stay in the hub + digest
@@ -109,63 +110,17 @@ def _process_user(
         and _not_yet_pushed(interactions_by_key.get(a.alert_id))
     ]
 
-    if not to_push:
-        if dirty:
-            repository.save_changes()
-        return 0
-
-    # Fan out: one push per (alert × subscription). Dead subscriptions
-    # get pruned mid-fan so a 404'd device doesn't waste cycles for
-    # every alert in the same tick.
     sent_count = 0
-    live_subs = list(subscriptions)
+    devices = list(subscriptions)
     for alert in to_push:
-        payload = _payload_for(alert)
-        dropped: list[PushSubscription] = []
-        for sub in live_subs:
-            try:
-                sender(
-                    endpoint=sub.endpoint,
-                    p256dh=sub.p256dh,
-                    auth=sub.auth,
-                    payload=payload,
-                )
-                sub.last_seen_at = now
-                sent_count += 1
-            except PushGoneError:
-                _LOGGER.info(
-                    "alerts_push: pruning gone subscription %s (user=%s)",
-                    sub.endpoint[:80], user_id,
-                )
-                repository.remove(sub)
-                dropped.append(sub)
-            except Exception as exc:  # noqa: BLE001
-                # Transient (5xx, network) — leave the row alone and
-                # retry on the next tick. Don't stamp last_pushed_at
-                # for this device, but don't bail on the whole batch.
-                _LOGGER.warning(
-                    "alerts_push: send failed for user=%s endpoint=%s: %s",
-                    user_id, sub.endpoint[:80], exc,
-                )
-        for d in dropped:
-            live_subs.remove(d)
-        # Stamp the ledger once per alert (not per device) — coarse
-        # dedup keyed on the alert key, matching the email channel.
-        row = interactions_by_key.get(alert.alert_id)
-        if row is None:
-            row = AlertInteraction(
-                user_id=user_id,
-                alert_key=alert.alert_id,
-                created_at=now,
-                last_pushed_at=now,
+        delivered = push_to_devices(repository, devices, _payload_for(alert), now, sender)
+        sent_count += delivered
+        if delivered:
+            mark_sent(
+                repository, user_id, alert.alert_id,
+                interactions_by_key.get(alert.alert_id), now,
             )
-            repository.add(row)
-            interactions_by_key[alert.alert_id] = row
-        else:
-            row.last_pushed_at = now
-        if not live_subs:
-            # The user's last device is gone; nothing else to send this
-            # tick. Future ticks will see no subscriptions and skip.
+        if not devices:
             break
 
     repository.save_changes()

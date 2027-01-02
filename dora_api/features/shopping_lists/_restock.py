@@ -124,10 +124,11 @@ def restore_line(repository: Repository, line: ShoppingListLine) -> None:
 
 
 def release_lines(repository: Repository, lines: Iterable[ShoppingListLine]) -> None:
-    """Lines about to be deleted from an active list give their restock back,
-    exactly as an untick would: a line removed from the list was not bought.
-    A done list's lines are a receipt and keep theirs. The caller removes the
-    lines and owns the commit."""
+    """Lines picked out and removed from an active list give their restock
+    back, exactly as an untick would: that line was not bought. Clearing or
+    deleting a whole list doesn't come through here and leaves stock levels
+    alone (owner, 2027-01-02). A done list's lines are a receipt and keep
+    theirs. The caller removes the lines and owns the commit."""
     for line in lines:
         if line.restocked_at is None:
             continue

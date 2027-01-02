@@ -1,7 +1,8 @@
 from dataclasses import dataclass
 from http.client import (BAD_REQUEST, CREATED, FORBIDDEN, GONE,
                          INTERNAL_SERVER_ERROR, NO_CONTENT, NOT_FOUND, OK,
-                         UNAUTHORIZED, UNPROCESSABLE_ENTITY)
+                         REQUEST_ENTITY_TOO_LARGE, UNAUTHORIZED,
+                         UNPROCESSABLE_ENTITY)
 from typing import Any
 from uuid import UUID
 
@@ -231,6 +232,19 @@ def too_many_requests(retry_after: int) -> Response:
     response.content_type = 'application/problem+json'
     response.status_code = 429
     response.headers["Retry-After"] = str(max(retry_after, 1))
+    return response
+
+
+def request_too_large(limit_bytes: int) -> Response:
+    megabytes = limit_bytes / (1024 * 1024)
+    response = jsonify(ProblemDetails(
+        detail = f"That's larger than the {megabytes:g} MB limit.",
+        errors = {},
+        status = REQUEST_ENTITY_TOO_LARGE,
+        title = "Request too large.",
+        type = "https://datatracker.ietf.org/doc/html/rfc7231#section-6.5.11"))
+    response.content_type = 'application/problem+json'
+    response.status_code = REQUEST_ENTITY_TOO_LARGE
     return response
 
 

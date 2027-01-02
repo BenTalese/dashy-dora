@@ -161,6 +161,9 @@ export type UpdateRecipeCommand = {
      *  recipe, which the server keeps in that slot. Mode flip without this
      *  field is non-destructive (rows stay in place). */
     step_images?: string[];
+    /** The `revision` the edit was built from; a mismatch is a 409. Left out
+     *  by one-field changes. */
+    expected_revision?: string;
 };
 
 /** P2-08 — query filters for the recipes endpoint. Mirrors the

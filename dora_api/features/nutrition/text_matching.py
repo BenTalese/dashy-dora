@@ -1,11 +1,10 @@
-"""Shared food-name text handling for the nutrition feature.
+"""Shared food-name text handling.
 
-Two consumers need the *same* notion of "these two words are the same word":
-`recipe_rollup` matching a recipe's "3 cloves" against a dataset portion's
-"clove", and `suggestions` matching a stock item's "Bananas" against a
-catalogue's "Banana, raw". A second, subtly-different de-pluraliser in the
-newer file would make the two disagree about the same pantry, so it lives here
-once (R-002).
+Several consumers need the *same* notion of "these two words are the same
+word": `recipe_rollup` matching a recipe's "3 cloves" against a dataset
+portion's "clove", `suggestions` matching a stock item's "Bananas" against a
+catalogue's "Banana, raw", the food picker, and the recipe importer matching
+"2 onions" to the pantry. It lives here once so they can't disagree (R-002).
 """
 
 # Deliberately tiny. These are the words that carry no identifying information
@@ -16,16 +15,58 @@ once (R-002).
 STOPWORDS = frozenset({"a", "an", "the", "of", "and", "or", "with", "in"})
 
 
+# Plurals the endings below get wrong.
+_IRREGULAR_SINGULARS = {
+    "leaves": "leaf", "loaves": "loaf", "halves": "half", "calves": "calf",
+    "knives": "knife",
+    "chillies": "chilli", "chilies": "chili",
+    "cookies": "cookie", "brownies": "brownie", "smoothies": "smoothie",
+    "veggies": "veggie", "pies": "pie",
+    "quiches": "quiche", "brioches": "brioche",
+}
+_IRREGULAR_PLURALS = {one: many for many, one in _IRREGULAR_SINGULARS.items()}
+
+
 def singular(word: str) -> str:
     """Crude de-pluralisation, applied to both sides of a match so recipe
     wording ("3 cloves") meets dataset wording ("clove"). Words shorter than
-    four letters are left alone — stripping the s off "oz" or "cos" changes
+    four letters are left alone: stripping the s off "oz" or "cos" changes
     what they mean."""
-    if len(word) > 3 and word.endswith("es") and word[-3] in "sxzo":
+    if word in _IRREGULAR_SINGULARS:
+        return _IRREGULAR_SINGULARS[word]
+    if len(word) <= 3 or not word.endswith("s") or word.endswith("ss"):
+        return word
+    if word.endswith("ies"):
+        return word[:-3] + "y"
+    if word.endswith(("oes", "xes", "sses", "zzes", "ches", "shes")):
         return word[:-2]
-    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
-        return word[:-1]
-    return word
+    return word[:-1]
+
+
+def plural(word: str) -> str:
+    """The plural of an already singular word."""
+    if word in _IRREGULAR_PLURALS:
+        return _IRREGULAR_PLURALS[word]
+    if word.endswith("y") and word[-2:-1] not in ("", *"aeiou"):
+        return word[:-1] + "ies"
+    if word.endswith(("o", "x", "ss", "zz", "ch", "sh")):
+        return word + "es"
+    return word + "s"
+
+
+def search_spellings(text: str) -> list[str]:
+    """What to look for so that either number of the last word is found:
+    "strawberry" → itself and "strawberries". A plural that only adds letters
+    is already found by its singular, so "bananas" → "banana" alone."""
+    text = " ".join((text or "").lower().split())
+    head, _, last = text.rpartition(" ")
+    prefix = f"{head} " if head else ""
+    one = singular(last)
+    many = plural(one)
+    spellings = [prefix + one]
+    if not many.startswith(one):
+        spellings.append(prefix + many)
+    return spellings
 
 
 def tokens(text: str) -> set[str]:

@@ -1,4 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
+import { createLatestLoad } from 'src/helpers/latestLoad';
 import type { Category, Cuisine, DietaryTag, Tool } from 'src/models/recipeVocab';
 import CategoryApiService from 'src/services/api/categoryApiService';
 import CuisineApiService from 'src/services/api/cuisineApiService';
@@ -22,18 +23,16 @@ export const useRecipeVocabStore = defineStore('recipeVocab', () => {
     const dietaryTags: Ref<DietaryTag[]> = ref([]);
     const tools: Ref<Tool[]> = ref([]);
 
-    const getCuisinesAsync = async () => {
-        cuisines.value = await cuisineApi.getAllAsync();
-    };
-    const getCategoriesAsync = async () => {
-        categories.value = await categoryApi.getAllAsync();
-    };
-    const getDietaryTagsAsync = async () => {
-        dietaryTags.value = await dietaryTagApi.getAllAsync();
-    };
-    const getToolsAsync = async () => {
-        tools.value = await toolApi.getAllAsync();
-    };
+    const cuisineList = createLatestLoad(() => cuisineApi.getAllAsync(), (items) => { cuisines.value = items; });
+    const categoryList = createLatestLoad(() => categoryApi.getAllAsync(), (items) => { categories.value = items; });
+    const dietaryTagList = createLatestLoad(() => dietaryTagApi.getAllAsync(), (items) => { dietaryTags.value = items; });
+    const toolList = createLatestLoad(() => toolApi.getAllAsync(), (items) => { tools.value = items; });
+    const lists = [cuisineList, categoryList, dietaryTagList, toolList];
+
+    const getCuisinesAsync = cuisineList.refreshAsync;
+    const getCategoriesAsync = categoryList.refreshAsync;
+    const getDietaryTagsAsync = dietaryTagList.refreshAsync;
+    const getToolsAsync = toolList.refreshAsync;
 
     // Picker options, one mapping for every surface (finalisation 01-R14).
     const cuisineOptions = computed(() => cuisines.value.map((c) => ({ label: c.name, value: c.cuisine_id })));
@@ -42,26 +41,24 @@ export const useRecipeVocabStore = defineStore('recipeVocab', () => {
         dietaryTags.value.map((t) => ({ label: t.name, value: t.dietary_tag_id, category: t.category })));
     const toolOptions = computed(() => tools.value.map((t) => ({ label: t.name, value: t.tool_id })));
 
-    let hydrated = false;
-    let inflight: Promise<void> | null = null;
-
-    const getAllAsync = async () => {
-        await Promise.all([
-            getCuisinesAsync(),
-            getCategoriesAsync(),
-            getDietaryTagsAsync(),
-            getToolsAsync(),
-        ]);
-        hydrated = true;
+    const getAllAsync = async (): Promise<void> => {
+        await Promise.all(lists.map((list) => list.refreshAsync()));
     };
 
     /** R-016 — lazy hydration. The vocab tables are reference data; settings
      *  CRUD bypasses the store and talks to the api services directly, so
      *  callers reading the cached vocab can short-circuit on second visits. */
-    const ensureLoadedAsync = (): Promise<void> => {
-        if (hydrated) return Promise.resolve();
-        inflight ??= getAllAsync().finally(() => { inflight = null; });
-        return inflight;
+    const ensureLoadedAsync = async (): Promise<void> => {
+        await Promise.all(lists.map((list) => list.ensureLoadedAsync()));
+    };
+
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        lists.forEach((list) => list.reset());
+        cuisines.value = [];
+        categories.value = [];
+        dietaryTags.value = [];
+        tools.value = [];
     };
 
     return {
@@ -79,6 +76,7 @@ export const useRecipeVocabStore = defineStore('recipeVocab', () => {
         getToolsAsync,
         getAllAsync,
         ensureLoadedAsync,
+        reset,
     };
 });
 

@@ -37,7 +37,13 @@ def upgrade():
             'is_flagged', sa.Boolean(), nullable=False, server_default=sa.false()
         ))
 
-    op.drop_table('StockLocation')
+    # Postgres won't drop a table another one still points at, so the foreign
+    # key from StockItem comes off first and goes back on below.
+    postgres = op.get_bind().dialect.name == 'postgresql'
+    if postgres:
+        op.execute('DROP TABLE "StockLocation" CASCADE')
+    else:
+        op.drop_table('StockLocation')
 
     op.create_table(
         'StockLocation',
@@ -49,6 +55,12 @@ def upgrade():
         sa.ForeignKeyConstraint(['parent_id'], ['StockLocation.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id'),
     )
+    if postgres:
+        # Named as the convention would, because d3f8b1a6c4e2 drops it by name.
+        op.create_foreign_key(
+            'fk_StockItem_stock_location_id_StockLocation',
+            'StockItem', 'StockLocation', ['stock_location_id'], ['id'],
+        )
 
 
 def downgrade():

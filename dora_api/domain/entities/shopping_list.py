@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timezone, tzinfo
 from typing import List
 from uuid import UUID
 
@@ -20,6 +20,13 @@ SHOPPING_LIST_STATUS_VALUES = {
     SHOPPING_LIST_STATUS_ACTIVE,
     SHOPPING_LIST_STATUS_DONE,
 }
+
+
+def _household_day(instant: datetime, tz: tzinfo) -> date:
+    """The household's calendar day for a stored instant (R-021). SQLite hands
+    the UTC value back naive."""
+    aware = instant if instant.tzinfo is not None else instant.replace(tzinfo=timezone.utc)
+    return aware.astimezone(tz).date()
 
 
 @dataclass
@@ -174,34 +181,30 @@ class ShoppingList(BaseEntity):
     # lazy="noload"). Default empty so seed/in-memory construction works.
     lines: List[ShoppingListLine] = field(default_factory=list)
 
-    def display_label(self, locale: str, today: date) -> str:
+    def display_label(self, locale: str, today: date, tz: tzinfo) -> str:
         """Server-owned display name (R-003): the custom name when set, else
         the planned shop date, else the creation date, in the household's
-        region format (FU-969; callers pass `household_locale` and
-        `household_today`). Clearing the custom name makes the list re-label
-        itself from its dates."""
+        region format (FU-969; callers pass `household_locale`,
+        `household_today` and `household_timezone`). Clearing the
+        custom name makes the list re-label itself from its dates."""
         if self.name:
             return self.name
         if self.planned_shop_date:
             return format_list_label(self.planned_shop_date, today, locale)
-        created = (
-            self.created_at.date()
-            if isinstance(self.created_at, datetime) else self.created_at
-        )
-        return format_list_label(created, today, locale)
+        return format_list_label(_household_day(self.created_at, tz), today, locale)
 
-    @property
-    def effective_date(self) -> date:
+    def effective_date(self, tz: tzinfo) -> date:
         """Where the list sits in time, for ordering and the next-up pick:
         finalised shop date (completed_at) > planned shop date > created."""
         if self.is_done and self.completed_at:
-            return self.completed_at.date()
+            return self.completed_day(tz)
         if self.planned_shop_date:
             return self.planned_shop_date
-        return (
-            self.created_at.date()
-            if isinstance(self.created_at, datetime) else self.created_at
-        )
+        return _household_day(self.created_at, tz)
+
+    def completed_day(self, tz: tzinfo) -> date | None:
+        """The household's calendar day the list was finished."""
+        return _household_day(self.completed_at, tz) if self.completed_at else None
 
     @property
     def is_done(self) -> bool:

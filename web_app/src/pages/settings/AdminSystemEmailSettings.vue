@@ -161,7 +161,7 @@
                             variant="danger-ghost"
                             label="Clear"
                             :disable="saving"
-                            @click="() => onSavePassword('')"
+                            @click="onClearPassword"
                         />
                     </div>
                 </SettingsRow>
@@ -214,6 +214,7 @@
     import BaseButton from 'src/components/BaseButton.vue';
     import { computed, ref } from 'vue';
     import { useAppSettingDrafts } from 'src/composables/useAppSettingDrafts';
+    import { useConfirm } from 'src/composables/useConfirm';
     import { useSettingsSave } from 'src/composables/useSettingsSave';
     import { useAppSettingsStore } from 'src/stores/appSettingsStore';
     import SettingsSection from 'src/components/settings/SettingsSection.vue';
@@ -271,6 +272,17 @@
             () => store.saveAsync({ smtp_password: nextValue }),
         );
         if (saved) passwordDraft.value = '';
+    }
+
+    const { confirm } = useConfirm();
+    async function onClearPassword() {
+        const confirmed = await confirm({
+            title: 'Clear the SMTP password?',
+            message: "Dora can't show it again. Emails that need it stop until you enter a new one.",
+            okLabel: 'Clear',
+            destructive: true,
+        });
+        if (confirmed) await onSavePassword('');
     }
 </script>
 

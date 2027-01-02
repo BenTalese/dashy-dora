@@ -202,17 +202,19 @@ services:
       # leftover `dapi.appsettings.json` under `<DORA_DATA_DIR>/config/` or an
       # old `dora_config` volume is ignored and safe to delete.
 
-    # Container-level healthcheck — hits nginx's lightweight /healthz
-    # so a wedged Python API doesn't take down the whole container
-    # (the SPA + nginx stay up while you debug). The Dockerfile sets
-    # the same default; declaring it here too means a future image
-    # without HEALTHCHECK still gets one in this deployment.
+    # Time for requests in flight to finish on `docker stop`, a little over
+    # gunicorn's own 30s limit.
+    stop_grace_period: 40s
+
+    # Asks the API for its health through nginx, so it fails if either is down.
+    # The Dockerfile sets the same default; declaring it here too means a future
+    # image without HEALTHCHECK still gets one in this deployment.
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:5174/healthz"]
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:5174/api/health"]
       interval: 30s
-      timeout: 5s
+      timeout: 10s
       retries: 3
-      start_period: 30s
+      start_period: 120s
 
 volumes:
   dora_data:

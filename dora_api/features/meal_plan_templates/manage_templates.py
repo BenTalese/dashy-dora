@@ -20,6 +20,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from dora_api.domain.entities.app_setting import AppSetting
 from dora_api.domain.entities.cook_batch import CookBatch
 from dora_api.domain.entities.meal_plan import MealPlan
 from dora_api.domain.entities.meal_plan_entry import MealPlanEntry
@@ -28,7 +29,9 @@ from dora_api.domain.entities.meal_plan_template import (MealPlanTemplate,
                                                          MealPlanTemplateSet,
                                                          MealPlanTemplateSetItem)
 from dora_api.domain.entities.recipe import Recipe
+from dora_api.features.app_settings.access import get_or_create_app_setting
 from dora_api.features.app_settings.clock import household_today
+from dora_api.features.meal_plans.plan_dates import PlanDate
 from dora_api.features.routers import (MEAL_PLAN_ROUTER,
                                        MEAL_PLAN_TEMPLATE_ROUTER)
 from dora_api.infrastructure.api_response import (business_rule_violation,
@@ -37,6 +40,7 @@ from dora_api.infrastructure.api_response import (business_rule_violation,
 from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.utils import get_request_body
 from dora_api.persistence.field import EntityField
+from dora_api.persistence.row_lock import serialise_on
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from dora_api.infrastructure.ports import Repository
 
@@ -165,7 +169,7 @@ def get_meal_plan_template_detail(template_id: UUID):
 # ───── Create (snapshot a week's plan) ──────────────────────────────────────
 
 class CreateMealPlanTemplateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
     source_meal_plan_id: UUID
@@ -203,7 +207,7 @@ class CreateMealPlanTemplateHandler:
 
         now = datetime.now(timezone.utc)
         template = MealPlanTemplate(
-            name = request.name.strip(),
+            name = request.name,
             description = (request.description or "").strip() or None,
             created_at = now,
             updated_at = now,
@@ -252,7 +256,7 @@ def create_meal_plan_template():
 # ───── Update (rename / re-describe) ────────────────────────────────────────
 
 class UpdateMealPlanTemplateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
 
@@ -272,7 +276,7 @@ class UpdateMealPlanTemplateHandler:
             return UpdateMealPlanTemplateResponse(not_found=True)
         _Set = request.model_fields_set
         if "name" in _Set and request.name is not None:
-            template.name = request.name.strip()
+            template.name = request.name
         if "description" in _Set:
             template.description = (request.description or "").strip() or None
         template.updated_at = datetime.now(timezone.utc)
@@ -361,6 +365,8 @@ def _fork_template_onto_week(
         if te.cook_key:
             batch_groups.setdefault(te.cook_key, []).append(entry)
 
+    # A week has one plan, so this waits for anyone else creating it.
+    serialise_on(repository, AppSetting, get_or_create_app_setting(repository).id)
     existing: MealPlan | None = (
         repository.get(MealPlan)
         .include(MealPlan.Fields.ENTRIES)
@@ -429,7 +435,7 @@ class ApplyTemplateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     template_id: UUID
     # The Monday of the target week (the client sends the focused week's Monday).
-    monday_of_week: date
+    monday_of_week: PlanDate
 
     # A plan's week starts on a Monday; any other day would fork a second plan
     # overlapping the week's real one.
@@ -493,8 +499,8 @@ class ApplyRecurringRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     template_id: UUID | None = None
     template_set_id: UUID | None = None
-    start_monday: date
-    end_monday: date
+    start_monday: PlanDate
+    end_monday: PlanDate
 
     # Same reason as `ApplyTemplateRequest`: the loop steps 7 days from here.
     @field_validator("start_monday", "end_monday")

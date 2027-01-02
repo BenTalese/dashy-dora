@@ -174,3 +174,19 @@ def test__ranked_by_saving_and_capped_at_five():
     assert len(out) == 5
     savings = [c.saved for c in out]
     assert savings == sorted(savings, reverse=True)
+
+
+def test__one_cheap_recipe__offered_to_one_meal_and_the_next_best_to_the_other():
+    a_id, a_dto, a_cost = _recipe("Steak", cost=30.0)
+    b_id, b_dto, b_cost = _recipe("Salmon", cost=25.0)
+    best_id, best_dto, best_cost = _recipe("Dal", cost=5.0, cookable=True)
+    next_id, next_dto, next_cost = _recipe("Pasta", cost=10.0, cookable=True)
+    out = rank_recipe_swaps(
+        [_entry(b_id, "Salmon"), _entry(a_id, "Steak")],
+        {a_id: a_dto, b_id: b_dto, best_id: best_dto, next_id: next_dto},
+        {a_id: a_cost, b_id: b_cost, best_id: best_cost, next_id: next_cost},
+        planned_recipe_ids={a_id, b_id},
+    )
+    assert [(c.from_recipe_id, c.to_recipe_id, c.saved) for c in out] == [
+        (a_id, best_id, 25.0), (b_id, next_id, 15.0),
+    ]

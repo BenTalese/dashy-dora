@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import time
+from itertools import chain
 from uuid import uuid4
 
 from flask import Blueprint, current_app, g, request, session
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 from dora_api.infrastructure.api_response import (ErrorEntry, bad_request,
                                                   endpoint_not_found,
                                                   forbidden,
+                                                  request_too_large,
                                                   unauthorized)
 from dora_api.infrastructure.profile import env_flag, is_production
 from dora_api.infrastructure.session_user import (SESSION_DEACTIVATED,
@@ -77,6 +79,9 @@ PUBLIC_ENDPOINTS = frozenset({
 })
 
 
+_KEY_BEFORE_BODY_ENDPOINTS = frozenset({"submit_ingestion_batch", "ingest_link_status"})
+
+
 # A caller's X-Request-Id is kept only if it fits `AuditEvent.request_id`
 # (String(64)) and is plain token characters. Anything else gets a fresh id:
 # an over-long value fails the audit insert on Postgres, and the id is echoed
@@ -89,27 +94,79 @@ def _request_id(incoming: str | None) -> str:
     return candidate if _REQUEST_ID.fullmatch(candidate) else uuid4().hex
 
 
-def _carries_nul(value) -> bool:
-    if isinstance(value, str):
-        return "\x00" in value
-    if isinstance(value, dict):
-        return any(_carries_nul(k) or _carries_nul(v) for k, v in value.items())
-    if isinstance(value, list):
-        return any(_carries_nul(v) for v in value)
-    return False
+# Request bodies are measured by Content-Length before a byte is read. Public
+# routes take short fields and client logs. Signed in, the largest JSON body is a
+# recipe carrying its photos. The app sends backups in 8 MB pieces; only a
+# backup file posted whole is bigger, and that streams to disk.
+_MEGABYTE = 1024 * 1024
+PUBLIC_BODY_LIMIT = _MEGABYTE
+SIGNED_IN_BODY_LIMIT = 64 * _MEGABYTE
+BACKUP_FILE_LIMIT = 512 * _MEGABYTE
+
+# Deeper than anything Dora sends, and far short of Python's recursion limit.
+_MAX_JSON_DEPTH = 64
+_END = object()
 
 
-def reject_nul_bytes():
+def _body_limit(endpoint_name: str) -> int:
+    if endpoint_name in PUBLIC_ENDPOINTS and endpoint_name not in _KEY_BEFORE_BODY_ENDPOINTS:
+        return PUBLIC_BODY_LIMIT
+    if endpoint_name == "inspect_backup" and not request.is_json:
+        return BACKUP_FILE_LIMIT
+    return SIGNED_IN_BODY_LIMIT
+
+
+def reject_oversized_body(endpoint_name: str):
+    limit = _body_limit(endpoint_name)
+    length = request.content_length
+    if length is None:
+        if "chunked" in request.headers.get("Transfer-Encoding", "").lower():
+            return bad_request("Malformed request.", "The request needs a Content-Length.")
+        return None
+    return request_too_large(limit) if length > limit else None
+
+
+def _json_body_fault(body) -> str | None:
+    """Why a parsed body can't be accepted: a NUL character (`reject_nul_in_url`
+    says why) or nesting past `_MAX_JSON_DEPTH`. Walks without recursing, so the
+    nesting it is looking for can't break it."""
+    levels = [iter((body,))]
+    while levels:
+        value = next(levels[-1], _END)
+        if value is _END:
+            levels.pop()
+        elif isinstance(value, str):
+            if "\x00" in value:
+                return "The request contains a NUL character."
+        elif isinstance(value, dict):
+            levels.append(chain(value.keys(), value.values()))
+        elif isinstance(value, list):
+            levels.append(iter(value))
+        if len(levels) > _MAX_JSON_DEPTH:
+            return "The request is nested too deeply."
+    return None
+
+
+def reject_nul_in_url():
     """FU-888: Postgres refuses a NUL byte in a text value that SQLite stores
     happily, so the same garbage input was a 400 on one backend and a 500 on
-    the other. Refused once here, for the path, the query and a JSON body."""
+    the other. Refused here for the path and query, and in
+    `reject_bad_json_body` for a JSON body."""
     if "\x00" in request.path or any(
-        _carries_nul(k) or _carries_nul(v) for k, v in request.args.items(multi=True)
+        "\x00" in k or "\x00" in v for k, v in request.args.items(multi=True)
     ):
         return bad_request("Malformed request.", "The request contains a NUL character.")
-    if request_is_mutating() and request.is_json and _carries_nul(request.get_json(silent=True)):
-        return bad_request("Malformed request.", "The request contains a NUL character.")
     return None
+
+
+def reject_bad_json_body():
+    if not (request_is_mutating() and request.is_json):
+        return None
+    try:
+        fault = _json_body_fault(request.get_json(silent=True))
+    except RecursionError:
+        fault = "The request is nested too deeply."
+    return bad_request("Malformed request.", fault) if fault else None
 
 
 @MIDDLEWARE.before_app_request
@@ -144,12 +201,12 @@ def handle_incoming_request():
 
     _EndpointName = request.endpoint.split(".")[-1]
 
-    _NulFailure = reject_nul_bytes()
+    _NulFailure = reject_nul_in_url()
     if _NulFailure is not None:
         return _NulFailure
 
-    # Auth gate runs before body deserialisation so unauthenticated callers
-    # don't waste cycles having their payloads parsed.
+    # Nothing above or in the two gates below reads the body: a caller who
+    # isn't signed in is refused before it costs any memory.
     _AuthFailure = require_auth_if_protected(_EndpointName)
     if _AuthFailure is not None:
         return _AuthFailure
@@ -163,7 +220,15 @@ def handle_incoming_request():
     if _CsrfFailure is not None:
         return _CsrfFailure
 
-    if request.method.upper() in ["POST", "PATCH", "PUT", "DELETE"]:
+    _SizeFailure = reject_oversized_body(_EndpointName)
+    if _SizeFailure is not None:
+        return _SizeFailure
+    _JsonFailure = reject_bad_json_body()
+    if _JsonFailure is not None:
+        return _JsonFailure
+    log_json_body()
+
+    if request_is_mutating():
         return deserialise_web_request(_EndpointName)
 
     return
@@ -307,6 +372,13 @@ def require_auth_if_protected(endpoint_name: str):
     """
     if not request.path.startswith("/api/"):
         return None
+    # Bearer-keyed ingest routes that take a body check the key first, so a
+    # caller without one gets the 401 rather than per-field 400s describing the
+    # payload (found by the companion audit, 2026-11-06).
+    if endpoint_name in _KEY_BEFORE_BODY_ENDPOINTS:
+        from dora_api.infrastructure.ingestion_auth import authenticate_ingestion_request
+        _Source, _AuthError = authenticate_ingestion_request()
+        return _AuthError
     if endpoint_name in PUBLIC_ENDPOINTS:
         return None
     if SESSION_USER_ID_KEY not in session:
@@ -391,26 +463,17 @@ def audit_incoming_request():
         request.endpoint,
         request.remote_addr,
     )
+
+
+def log_json_body():
     if request.is_json and _LOGGER.isEnabledFor(logging.DEBUG):
         _LOGGER.debug("body: %s", redact_sensitive(request.get_json(silent=True)))
-
-
-_KEY_BEFORE_BODY_ENDPOINTS = frozenset({"submit_ingestion_batch", "ingest_link_status"})
 
 
 def deserialise_web_request(request_endpoint: str):
     # Endpoints without a registered schema accept no body (e.g. action POSTs).
     if request_endpoint not in REQUEST_BODYS_BY_ENDPOINT:
         return
-
-    # Bearer-keyed ingest routes check the key first, so a caller without
-    # one gets the 401 rather than per-field 400s describing the payload
-    # (found by the companion audit, 2026-11-06).
-    if request_endpoint in _KEY_BEFORE_BODY_ENDPOINTS:
-        from dora_api.infrastructure.ingestion_auth import authenticate_ingestion_request
-        _Source, _AuthError = authenticate_ingestion_request()
-        if _AuthError is not None:
-            return _AuthError
 
     _RequestBodySchema = REQUEST_BODYS_BY_ENDPOINT[request_endpoint]
     try:

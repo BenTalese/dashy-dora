@@ -9,6 +9,8 @@ value instead of storing rows that look usable and aren't.
 """
 import io
 import zipfile
+from http.client import IncompleteRead
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -208,14 +210,25 @@ def test__friendly_error__Forbidden__NamesTheHostThatBlocksDownloads():
     # urllib string that told them nothing.
     from dora_api.features.nutrition.dataset_import import _friendly_error
 
-    message = _friendly_error("HTTP Error 403: Forbidden")
+    message = _friendly_error(HTTPError("https://x", 403, "Forbidden", None, None))
     assert "fdc.nal.usda.gov" in message
 
 
 def test__friendly_error__NotFound__PointsAtTheDownloadsPage():
     from dora_api.features.nutrition.dataset_import import _friendly_error
 
-    assert "replaced" in _friendly_error("HTTP Error 404: Not Found")
+    assert "replaced" in _friendly_error(HTTPError("https://x", 404, "Not Found", None, None))
+
+
+@pytest.mark.parametrize("error", [
+    HTTPError("https://x", 429, "Too Many Requests", None, None),
+    HTTPError("https://x", 503, "Service Unavailable", None, None),
+    URLError("no route"), ConnectionResetError("reset"), IncompleteRead(b""), TimeoutError(),
+])
+def test__friendly_error__ServiceBusyOrConnectionDropped__SaysTryAgain(error):
+    from dora_api.features.nutrition.dataset_import import _friendly_error
+
+    assert _friendly_error(error) == "USDA isn't answering right now. Try again in a few minutes."
 
 
 def test__default_urls__PointAtTheOriginNotTheAkamaiMirror():
@@ -314,8 +327,6 @@ def test__parse__AtwaterEnergyOnly__IsUsedAndEnergy1008TakesPrecedence():
 def test__run_import__DeadReleaseLink__FlagsReleaseGoneForTheDownloadsPage(monkeypatch):
     # FU-636: a 404 means USDA replaced the release, so the page offers the
     # downloads page and a field for the current link, not a retry.
-    from urllib.error import HTTPError
-
     from dora_api.features.nutrition import dataset_import as di
 
     def _gone(url, on_progress=None):  # noqa: ANN001

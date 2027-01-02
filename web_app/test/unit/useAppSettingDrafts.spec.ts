@@ -71,4 +71,19 @@ describe('useAppSettingDrafts', () => {
         expect(api().draft.currency).toBe('NZD');
         expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'negative' }));
     });
+
+    it('keeps what was typed in another field while a save was on its way', async () => {
+        let answer!: (row: unknown) => void;
+        m.updateAsync.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+        const api = host();
+        await flushPromises();
+
+        const saving = api().save({ money_enabled: false }, 'Saved.');
+        api().draft.currency = 'US';
+        answer({ money_enabled: false, currency: 'NZD' });
+        await saving;
+
+        expect(api().draft.money_enabled).toBe(false);
+        expect(api().draft.currency).toBe('US');
+    });
 });

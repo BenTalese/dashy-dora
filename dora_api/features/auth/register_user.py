@@ -40,7 +40,7 @@ from dora_api.infrastructure.audit import emit as audit_emit
 from dora_api.infrastructure.auth_helpers import (
     VERIFY_EMAIL_TTL, build_verify_url, hash_password, is_valid_email,
     issue_token, normalise_email, rate_limit, rate_limit_remaining_seconds,
-    try_send_link_mail, validate_password,
+    run_in_background, try_send_link_mail, validate_password,
 )
 from dora_api.features.app_settings.access import get_or_create_app_setting
 from dora_api.infrastructure.decorators import has_request_body
@@ -315,7 +315,8 @@ def register_user():
 
     # Fire the verification email (best effort).
     if response.verify_token and response.verify_user_email:
-        try_send_link_mail(
+        run_in_background(
+            try_send_link_mail,
             send_email,
             to=response.verify_user_email,
             subject="Verify your Dashy Dora account",

@@ -34,7 +34,7 @@
         </q-card-section>
         <q-card-section v-if="report?.warnings.length" class="q-pt-sm">
             <q-expansion-item
-                :label="`${report.warnings.length} warning(s)`"
+                :label="`${report.warnings.length} warning${report.warnings.length === 1 ? '' : 's'}`"
                 :icon="ICONS.warning"
                 dense
             >
@@ -46,7 +46,7 @@
             </q-expansion-item>
         </q-card-section>
         <template #actions>
-            <BaseButton variant="ghost" label="Close" @click="emit('close')" />
+            <BaseButton variant="ghost" label="Close" @click="onClose" />
             <BaseButton
                 v-if="report?.ok"
                 :icon="ICONS.refresh"
@@ -61,11 +61,24 @@
     import BaseButton from 'src/components/BaseButton.vue';
     import BaseDialog from 'src/components/BaseDialog.vue';
     import type { RestoreReport } from 'src/helpers/backupSections';
+    import { useAuthStore } from 'src/stores/authStore';
     import { ICONS } from 'src/style/icons';
 
     const open = defineModel<boolean>({ required: true });
-    defineProps<{ report: RestoreReport | null }>();
-    const emit = defineEmits<{ close: [] }>();
+    const props = defineProps<{ report: RestoreReport | null }>();
+    const authStore = useAuthStore();
+
+    // A restore can change the signed-in account, so Close brings the auth
+    // cache up to date. Everything else waits for "Reload now".
+    async function onClose() {
+        open.value = false;
+        if (!props.report?.ok) return;
+        try {
+            await authStore.refreshAsync();
+        } catch {
+            // The interceptor handles an account that is gone.
+        }
+    }
 
     function reloadNow() {
         // Hard reload — cheapest way to make sure every store reflects the

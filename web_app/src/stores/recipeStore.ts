@@ -1,5 +1,6 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
 import { nameCollator } from 'src/composables/useMoney';
+import { createLatestLoad, createRowReads } from 'src/helpers/latestLoad';
 import type { Recipe, RecipeCollection } from 'src/models/recipe';
 import type { CreateRecipeCommand, UpdateRecipeCommand } from 'src/services/api/recipeApiService';
 import RecipeApiService from 'src/services/api/recipeApiService';
@@ -23,43 +24,36 @@ export const useRecipeStore = defineStore('recipe', () => {
 
     const collator = { compare: (a: string, b: string) => nameCollator().compare(a, b) };
 
-    // Reactive so consumers can distinguish "still hydrating" from
-    // "hydrated and the id genuinely doesn't resolve" (FU-109 deep-link chip).
-    const recipesHydrated = ref(false);
-    let recipesInflight: Promise<void> | null = null;
-    // Separate from `recipesHydrated` deliberately: the collection is still
-    // populated and still renderable, it just no longer matches the server.
-    // Flipping `recipesHydrated` back to false instead would make every
-    // consumer that distinguishes "hydrating" from "hydrated but absent"
-    // (FU-109's deep-link chip) report a missing recipe mid-refetch.
-    const recipesStale = ref(false);
-    let collectionsHydrated = false;
-    let collectionsInflight: Promise<void> | null = null;
-
     /** Pages until exhausted — the cookbook does its filtering, searching
      *  and sorting over this collection, so a single 50-row page made
      *  every recipe past the first page invisible on the overview. */
-    const getRecipesAsync = () =>
-        recipeApiService.getAllPagesAsync().then((items) => {
-            recipes.value = [...items].sort((a, b) => collator.compare(a.name, b.name));
-            recipesHydrated.value = true;
-            recipesStale.value = false;
-        });
+    const recipeList = createLatestLoad(
+        () => recipeApiService.getAllPagesAsync(),
+        (items) => { recipes.value = [...items].sort((a, b) => collator.compare(a.name, b.name)); },
+    );
+    const collectionList = createLatestLoad(
+        () => recipeCollectionApiService.getAllPagesAsync(),
+        (items) => { recipeCollections.value = [...items].sort((a, b) => collator.compare(a.name, b.name)); },
+    );
+    const recipeReads = createRowReads();
 
-    const getRecipeCollectionsAsync = () =>
-        recipeCollectionApiService.getAllPagesAsync().then((items) => {
-            recipeCollections.value = [...items].sort((a, b) => collator.compare(a.name, b.name));
-            collectionsHydrated = true;
-        });
+    /** An explicit refetch (post-mutation, pull-to-refresh). */
+    const getRecipesAsync = recipeList.refreshAsync;
+    const getRecipeCollectionsAsync = collectionList.refreshAsync;
 
-    /** R-016 — lazy hydration for the recipes list. Call this in `onMounted`
-     *  when you need the collection populated but don't care about a forced
-     *  refresh. Call `getRecipesAsync` directly for an explicit refetch
-     *  (post-mutation, pull-to-refresh). */
-    const ensureLoadedAsync = (): Promise<void> => {
-        if (recipesHydrated.value && !recipesStale.value) return Promise.resolve();
-        recipesInflight ??= getRecipesAsync().finally(() => { recipesInflight = null; });
-        return recipesInflight;
+    /** R-016: lazy hydration, for when a page needs the collection populated
+     *  but doesn't care about a forced refresh. */
+    const ensureLoadedAsync = recipeList.ensureLoadedAsync;
+    const ensureCollectionsLoadedAsync = collectionList.ensureLoadedAsync;
+
+    /** Send a recipe write. A list read before it can't replace its result. */
+    const writeRecipeAsync = async <T>(send: () => Promise<T>): Promise<T> => {
+        recipeList.noteWrite();
+        try {
+            return await send();
+        } finally {
+            recipeList.noteWrite();
+        }
     };
 
     /** Mark the collection as no longer matching the server, so the next
@@ -79,19 +73,12 @@ export const useRecipeStore = defineStore('recipe', () => {
     // or the stock a recipe reads; planned demand nets the pool against the
     // plan, so it goes stale with it (FU-851).
     const invalidateRecipes = (): void => {
-        recipesStale.value = true;
+        recipeList.invalidate();
         usePlannedDemand().invalidate();
     };
 
-    /** R-016 — lazy hydration for the collections list (independent fetch). */
-    const ensureCollectionsLoadedAsync = (): Promise<void> => {
-        if (collectionsHydrated) return Promise.resolve();
-        collectionsInflight ??= getRecipeCollectionsAsync().finally(() => { collectionsInflight = null; });
-        return collectionsInflight;
-    };
-
     const createRecipeAsync = async (command: CreateRecipeCommand): Promise<Recipe> => {
-        const entity = await recipeApiService.createAsync(command);
+        const entity = await writeRecipeAsync(() => recipeApiService.createAsync(command));
         recipes.value.push(entity);
         recipes.value.sort((a, b) => collator.compare(a.name, b.name));
         // callers (RecipeEditDialog) navigate to the new detail
@@ -100,8 +87,20 @@ export const useRecipeStore = defineStore('recipe', () => {
     };
 
     const updateRecipeAsync = async (command: UpdateRecipeCommand) => {
-        await recipeApiService.updateAsync(command);
-        const updated = await recipeApiService.getAsync(command.recipe_id);
+        await writeRecipeAsync(() => recipeApiService.updateAsync(command));
+        const isNewest = recipeReads.begin(command.recipe_id);
+        let updated: Recipe;
+        try {
+            updated = await recipeApiService.getAsync(command.recipe_id);
+        } catch {
+            // Saved, just not read back: the next use of the list fetches it.
+            const row = recipes.value.find((r) => r.recipe_id === command.recipe_id);
+            if (row && command.name !== undefined) row.name = command.name;
+            if (row && command.is_favourite !== undefined) row.is_favourite = command.is_favourite;
+            recipeList.invalidate();
+            return;
+        }
+        if (!isNewest()) return;
         const idx = recipes.value.findIndex((r) => r.recipe_id === command.recipe_id);
         if (idx >= 0) {
             recipes.value[idx] = updated;
@@ -114,7 +113,7 @@ export const useRecipeStore = defineStore('recipe', () => {
     };
 
     const deleteRecipeAsync = async (recipeId: string) => {
-        await recipeApiService.deleteAsync(recipeId);
+        await writeRecipeAsync(() => recipeApiService.deleteAsync(recipeId));
         recipes.value = recipes.value.filter((r) => r.recipe_id !== recipeId);
     };
 
@@ -125,34 +124,41 @@ export const useRecipeStore = defineStore('recipe', () => {
      *  carries it (cook mode's POST), so surfaces reading the list don't
      *  show the old count until the next refetch. */
     const setAvailableMeals = (recipeId: string, availableMeals: number) => {
+        recipeList.noteWrite();
         const idx = recipes.value.findIndex((r) => r.recipe_id === recipeId);
         if (idx >= 0) recipes.value[idx] = { ...recipes.value[idx]!, available_meals: availableMeals };
     };
 
     const adjustMealsAsync = async (recipeId: string, delta: number) => {
-        const { available_meals } = await recipeApiService.adjustMealsAsync(recipeId, delta);
+        const { available_meals } = await writeRecipeAsync(() => recipeApiService.adjustMealsAsync(recipeId, delta));
         usePlannedDemand().invalidate();
-        const idx = recipes.value.findIndex((r) => r.recipe_id === recipeId);
-        if (idx >= 0) {
-            recipes.value[idx] = { ...recipes.value[idx]!, available_meals };
-        }
+        setAvailableMeals(recipeId, available_meals);
     };
 
     const createRecipeCollectionAsync = async (command: CreateRecipeCollectionCommand) => {
         await recipeCollectionApiService.createAsync(command);
-        await getRecipeCollectionsAsync();
+        await collectionList.refreshAfterWriteAsync();
     };
 
     const updateRecipeCollectionAsync = async (command: UpdateRecipeCollectionCommand) => {
         await recipeCollectionApiService.updateAsync(command);
-        await getRecipeCollectionsAsync();
+        await collectionList.refreshAfterWriteAsync();
     };
 
     const deleteRecipeCollectionAsync = async (recipeCollectionId: string) => {
         await recipeCollectionApiService.deleteAsync(recipeCollectionId);
+        collectionList.noteWrite();
         recipeCollections.value = recipeCollections.value.filter(
             (c) => c.recipe_collection_id !== recipeCollectionId
         );
+    };
+
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        recipeList.reset();
+        collectionList.reset();
+        recipes.value = [];
+        recipeCollections.value = [];
     };
 
     const collectionOptions = computed(() =>
@@ -162,7 +168,9 @@ export const useRecipeStore = defineStore('recipe', () => {
         // Exposed as a plain ref (not readonly): consumers pass recipes into
         // display components and filter helpers typed as mutable Recipe[].
         recipes,
-        recipesHydrated: readonly(recipesHydrated),
+        /** Lets a consumer tell "still loading" from "loaded and the id doesn't
+         *  resolve" (FU-109). Stays true while stale: the list still renders. */
+        recipesHydrated: recipeList.loaded,
         recipeCollections: readonly(recipeCollections),
         collectionOptions,
         getRecipesAsync,
@@ -178,7 +186,8 @@ export const useRecipeStore = defineStore('recipe', () => {
         adjustMealsAsync,
         createRecipeCollectionAsync,
         updateRecipeCollectionAsync,
-        deleteRecipeCollectionAsync
+        deleteRecipeCollectionAsync,
+        reset,
     };
 });
 

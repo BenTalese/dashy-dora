@@ -3,6 +3,7 @@ import { invalidateBuyVerdict } from 'src/composables/useBuyVerdict';
 import { nameCollator } from 'src/composables/useMoney';
 import { usePantryBeliefs } from 'src/composables/usePantryBeliefs';
 import { usePlannedDemand } from 'src/composables/usePlannedDemand';
+import { createLatestLoad, createRowReads } from 'src/helpers/latestLoad';
 import { isLowStockSequence, isOutOfStockSequence, needsRestockSequence } from 'src/helpers/stockStatus';
 import { Notify } from 'quasar';
 import type { StockItem } from 'src/models/stockItem';
@@ -19,6 +20,12 @@ import type { Ref } from 'vue';
 import { computed, readonly, ref } from 'vue';
 
 const stockItemApiService = new StockItemApiService();
+
+type RowFields = { [K in keyof StockItem]?: StockItem[K] | undefined };
+type LevelFields = Pick<
+    RowFields,
+    'stock_level_id' | 'stock_level_sequence' | 'is_out_of_stock' | 'is_low_stock' | 'needs_restock'
+>;
 
 /** How long a burst of level writes settles before loaded overlays refetch. */
 const OVERLAY_REFRESH_DELAY_MS = 300;
@@ -111,9 +118,6 @@ export const useStockItemStore = defineStore('stockItem', () => {
         invalidateBuyVerdict(stockItemId);
     }
 
-    let hydrated = false;
-    let inflight: Promise<void> | null = null;
-
     /** Item by id, for per-row lookups (a page renders one per row). */
     const byId = computed(() => new Map(stockItems.value.map((si) => [si.stock_item_id, si])));
 
@@ -121,56 +125,114 @@ export const useStockItemStore = defineStore('stockItem', () => {
      *  >50 items doesn't silently get truncated to the first page
      *  (FU-035). Callers that only need a quick prefix (autocomplete-
      *  style) should hit `getAllAsync` on the service directly. */
-    const getStockItemsAsync = (): Promise<void> =>
-        stockItemApiService.getAllPagesAsync().then((items) => {
+    const list = createLatestLoad(
+        () => stockItemApiService.getAllPagesAsync(),
+        (items) => {
             stockItems.value = [...items].sort((si1, si2) =>
                 collator.compare(si1.name, si2.name)
             );
-            hydrated = true;
-        });
+        },
+    );
 
-    /** R-016 — lazy hydration. Use this in `onMounted` / `beforeRouteEnter`
-     *  when you need the collection populated but don't care about a forced
-     *  refresh. Call `getStockItemsAsync` directly for an explicit refetch
-     *  (post-mutation, pull-to-refresh). */
-    const ensureLoadedAsync = (): Promise<void> => {
-        if (hydrated) return Promise.resolve();
-        inflight ??= getStockItemsAsync().finally(() => { inflight = null; });
-        return inflight;
-    };
+    /** An explicit refetch (post-mutation, pull-to-refresh). */
+    const getStockItemsAsync = list.refreshAsync;
+
+    /** R-016 — lazy hydration, for when a page needs the collection populated
+     *  but doesn't care about a forced refresh. */
+    const ensureLoadedAsync = list.ensureLoadedAsync;
 
     /** Refetch the list only if it's been loaded. A server-side write that
      *  bypassed the store makes a hydrated list stale; an unhydrated one has
      *  nothing to correct (`ensureLoadedAsync` fetches fresh when `/stock`
      *  first needs it), so pulling the whole pantry would be wasted. */
     const refreshIfLoadedAsync = (): Promise<void> =>
-        hydrated ? getStockItemsAsync() : Promise.resolve();
+        list.loaded.value ? getStockItemsAsync() : Promise.resolve();
 
-    /** Re-read one item after a server-side write that bypassed the store
-     *  (a simple-mode buy restocks it), instead of refetching the pantry. */
-    const refreshItemAsync = async (stockItemId: string): Promise<void> => {
-        invalidateDerivedRecipeFacts();
-        invalidateLevelOverlays(stockItemId);
-        if (!hydrated) return;
+    const rowReads = createRowReads();
+    /** Rows with a write on its way, and the level fields the server last
+     *  confirmed, which is what a failed write goes back to. */
+    const rowWrites = new Map<string, { pending: number; savedLevel: LevelFields | null }>();
+
+    /** Send a write to one row. Answers read before it can't replace the row. */
+    async function writeRowAsync<T>(stockItemId: string, send: () => Promise<T>): Promise<T> {
+        const row = rowWrites.get(stockItemId) ?? { pending: 0, savedLevel: null };
+        rowWrites.set(stockItemId, row);
+        row.pending += 1;
+        list.noteWrite();
+        try {
+            return await send();
+        } finally {
+            list.noteWrite();
+            row.pending -= 1;
+            if (row.pending === 0) rowWrites.delete(stockItemId);
+        }
+    }
+
+    /** Replace a loaded row with the server's copy. */
+    async function rereadRowAsync(stockItemId: string): Promise<void> {
+        const isNewest = rowReads.begin(stockItemId);
         const fresh = await stockItemApiService.getAsync(stockItemId);
+        // A write still on its way re-reads the row itself once it lands.
+        if (!fresh || !isNewest() || rowWrites.has(stockItemId)) return;
         const index = stockItems.value.findIndex((si) => si.stock_item_id === stockItemId);
-        if (index >= 0) stockItems.value[index] = fresh;
-    };
+        if (index < 0) return;
+        const renamed = stockItems.value[index]!.name !== fresh.name;
+        stockItems.value[index] = fresh;
+        if (renamed) stockItems.value.sort((a, b) => collator.compare(a.name, b.name));
+    }
+
+    /** Re-read after a write that worked. If the read fails the row takes what
+     *  was sent, and the list is fetched again on its next use; the write is
+     *  not reported as failed. */
+    async function rereadAfterWriteAsync(stockItemId: string, sent: RowFields): Promise<void> {
+        try {
+            await rereadRowAsync(stockItemId);
+        } catch {
+            const row = stockItems.value.find((si) => si.stock_item_id === stockItemId);
+            if (row && !rowWrites.has(stockItemId)) Object.assign(row, sent);
+            list.invalidate();
+        }
+    }
+
+    /** The fields of a command that are also fields of the row. */
+    function rowFieldsOf(cmd: UpdateStockItemCommand): RowFields {
+        const fields = {
+            name: cmd.name,
+            stock_level_id: cmd.stock_level_id,
+            stock_location_id: cmd.clear_stock_location ? null : cmd.stock_location_id,
+            stock_group_id: cmd.clear_stock_group ? null : cmd.stock_group_id,
+            expiry_date: cmd.expiry_date,
+            is_essential: cmd.is_essential,
+            is_open: cmd.is_open,
+            opened_on: cmd.opened_on,
+        };
+        return Object.fromEntries(
+            Object.entries(fields).filter(([, value]) => value !== undefined),
+        ) as RowFields;
+    }
 
     const createStockItemAsync = async (
         stockItemToCreate: CreateStockItemCommand,
     ): Promise<StockItem> => {
         const created = await stockItemApiService.createAsync(stockItemToCreate);
-        // The API returns the full DTO body when available.
-        const entity =
-            'stock_item_id' in created
-                ? (created as unknown as StockItem)
-                : await stockItemApiService.getAsync(created.id as string);
-        stockItems.value.push(entity);
+        list.noteWrite();
+        stockItems.value.push(created);
         stockItems.value.sort((a, b) => collator.compare(a.name, b.name));
         invalidateDerivedRecipeFacts();
-        return entity;
+        return created;
     };
+
+    /** The level fields a row carries; the derived ones are read first, so they
+     *  move with the id or the swatch shows the old level. */
+    function levelFieldsOf(row: StockItem): LevelFields {
+        return {
+            stock_level_id: row.stock_level_id,
+            stock_level_sequence: row.stock_level_sequence,
+            is_out_of_stock: row.is_out_of_stock,
+            is_low_stock: row.is_low_stock,
+            needs_restock: row.needs_restock,
+        };
+    }
 
     /** Optimistic stock-level swap, reverted in place if the API rejects.
      *  Offline is read-only (2026-08-23): a network failure rejects like any
@@ -178,54 +240,41 @@ export const useStockItemStore = defineStore('stockItem', () => {
      *  caller (or the global handler) tells the user. */
     async function updateStockLevelAsync(stockItemToUpdate: UpdateStockItemCommand) {
         const { stock_item_id } = stockItemToUpdate;
-        const findIndex = () => stockItems.value.findIndex((si) => si.stock_item_id === stock_item_id);
-        const cached = stockItems.value[findIndex()];
-        if (!cached) {
-            // Not hydrated here (the stocktake runner writes before `/stock`
-            // has been visited): still the one write path — persist, keep the
-            // recipe facts honest and surface the auto-add — just nothing to
-            // move optimistically.
-            const result = await stockItemApiService.updateAsync(stockItemToUpdate);
-            invalidateDerivedRecipeFacts();
-            invalidateLevelOverlays(stock_item_id);
-            await handleAutoAddedResponse(stock_item_id, result);
-            return;
-        }
-
-        const original = {
-            stock_level_id: cached.stock_level_id,
-            stock_level_sequence: cached.stock_level_sequence,
-            is_out_of_stock: cached.is_out_of_stock,
-            is_low_stock: cached.is_low_stock,
-            needs_restock: cached.needs_restock,
-        };
-        const nextLevelId = stockItemToUpdate.stock_level_id!;
-        cached.stock_level_id = nextLevelId;
-        // Rows read the derived status fields first, so move them with the id
-        // or the swatch shows the old level until the refetch lands.
-        const nextLevel = useStockLevelStore().levelById.get(nextLevelId);
+        // Re-looked-up by id each time: the array may change during an await.
+        const findRow = () => stockItems.value.find((si) => si.stock_item_id === stock_item_id);
+        const cached = findRow();
+        // Not hydrated here (the stocktake runner writes before `/stock` has
+        // been visited): still the one write path, just nothing to move
+        // optimistically.
+        const before = cached ? levelFieldsOf(cached) : null;
+        const next: LevelFields = { stock_level_id: stockItemToUpdate.stock_level_id! };
+        const nextLevel = useStockLevelStore().levelById.get(stockItemToUpdate.stock_level_id!);
         if (nextLevel) {
-            cached.stock_level_sequence = nextLevel.sequence;
-            cached.is_out_of_stock = isOutOfStockSequence(nextLevel);
-            cached.is_low_stock = isLowStockSequence(nextLevel);
-            cached.needs_restock = needsRestockSequence(nextLevel);
+            next.stock_level_sequence = nextLevel.sequence;
+            next.is_out_of_stock = isOutOfStockSequence(nextLevel);
+            next.is_low_stock = isLowStockSequence(nextLevel);
+            next.needs_restock = needsRestockSequence(nextLevel);
         }
+        if (cached) Object.assign(cached, next);
 
-        let result: UpdateStockItemResponse;
-        try {
-            result = await stockItemApiService.updateAsync(stockItemToUpdate);
-        } catch (err) {
-            // Revert here, in place. Re-look-up by id — the array may have
-            // changed during the await.
-            const current = stockItems.value[findIndex()];
-            if (current) Object.assign(current, original);
-            throw err;
-        }
-        // Refetch the canonical row so any server-derived fields
-        // (timestamps, normalised values, the attention flag) are picked up.
-        const refreshed = await stockItemApiService.getAsync(stock_item_id);
-        const index = findIndex();
-        if (index >= 0) stockItems.value[index] = refreshed;
+        const result = await writeRowAsync(stock_item_id, async () => {
+            const row = rowWrites.get(stock_item_id)!;
+            row.savedLevel ??= before;
+            try {
+                const answer = await stockItemApiService.updateAsync(stockItemToUpdate);
+                row.savedLevel = next;
+                return answer;
+            } catch (err) {
+                // A later change to the same row is on screen; leave it there.
+                const current = findRow();
+                if (row.pending === 1 && current && row.savedLevel) {
+                    Object.assign(current, row.savedLevel);
+                }
+                throw err;
+            }
+        });
+        // Picks up the server-derived fields (timestamps, the attention flag).
+        if (cached) await rereadAfterWriteAsync(stock_item_id, next);
         invalidateDerivedRecipeFacts();
         invalidateLevelOverlays(stock_item_id);
         // level transition may have triggered the auto-add hook.
@@ -237,13 +286,8 @@ export const useStockItemStore = defineStore('stockItem', () => {
      *  toast and any UI they optimistically moved. */
     const updateStockItemAsync = async (cmd: UpdateStockItemCommand) => {
         const { stock_item_id } = cmd;
-        const result = await stockItemApiService.updateAsync(cmd);
-        const refreshed = await stockItemApiService.getAsync(stock_item_id);
-        const idx = stockItems.value.findIndex((si) => si.stock_item_id === stock_item_id);
-        if (idx >= 0) {
-            stockItems.value[idx] = refreshed;
-            stockItems.value.sort((a, b) => collator.compare(a.name, b.name));
-        }
+        const result = await writeRowAsync(stock_item_id, () => stockItemApiService.updateAsync(cmd));
+        await rereadAfterWriteAsync(stock_item_id, rowFieldsOf(cmd));
         invalidateDerivedRecipeFacts();
         // `saveField`-style level changes on the detail page also
         // go through this path (they carry `stock_level_id`), so the
@@ -254,43 +298,51 @@ export const useStockItemStore = defineStore('stockItem', () => {
     /** Push the expiry "+N days" (server rule) and refresh the row. Returns
      *  the new ISO expiry date. */
     const pushExpiryAsync = async (stockItemId: string, days: number): Promise<string> => {
-        const { expiry_date } = await stockItemApiService.pushExpiryAsync(stockItemId, days);
-        const refreshed = await stockItemApiService.getAsync(stockItemId);
-        const idx = stockItems.value.findIndex((si) => si.stock_item_id === stockItemId);
-        if (idx >= 0) stockItems.value[idx] = refreshed;
+        const { expiry_date } = await writeRowAsync(
+            stockItemId, () => stockItemApiService.pushExpiryAsync(stockItemId, days));
+        await rereadAfterWriteAsync(stockItemId, { expiry_date });
         invalidateDerivedRecipeFacts();
         return expiry_date;
     };
 
     /** Re-read one row after a write made outside this store (an alert
-     *  action, the assistant) and mark the facts derived from it stale. */
+     *  action, the assistant, a simple-mode buy) and mark the facts derived
+     *  from it stale. */
     const refreshStockItemAsync = async (stockItemId: string): Promise<void> => {
         // The derived facts go stale whether or not the row is loaded here.
         invalidateDerivedRecipeFacts();
         invalidateLevelOverlays(stockItemId);
+        list.noteWrite();
         // Only GET when there's a loaded row to replace — otherwise the fetch
         // is wasted (and can only fail, e.g. 404 after a delete). `/stock`
         // fetches fresh rows when it hydrates.
         if (!stockItems.value.some((si) => si.stock_item_id === stockItemId)) return;
-        const refreshed = await stockItemApiService.getAsync(stockItemId);
-        // Re-find after the await: the list may have changed underneath.
-        const idx = stockItems.value.findIndex((si) => si.stock_item_id === stockItemId);
-        if (idx >= 0) stockItems.value[idx] = refreshed;
+        await rereadRowAsync(stockItemId);
     };
 
     const deleteStockItemAsync = async (stockItemID: string) => {
         await stockItemApiService.deleteAsync(stockItemID);
+        list.noteWrite();
         stockItems.value = stockItems.value.filter((si) => si.stock_item_id !== stockItemID);
         invalidateDerivedRecipeFacts();
+    };
+
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        list.reset();
+        stockItems.value = [];
+        if (overlayRefresh) clearTimeout(overlayRefresh);
+        overlayRefresh = null;
     };
 
     return {
         byId,
         stockItems: readonly(stockItems),
+        loaded: list.loaded,
         getStockItemsAsync,
         ensureLoadedAsync,
+        refreshAfterWriteAsync: list.refreshAfterWriteAsync,
         refreshIfLoadedAsync,
-        refreshItemAsync,
         createStockItemAsync,
         updateStockLevelAsync,
         invalidateLevelOverlays,
@@ -299,6 +351,7 @@ export const useStockItemStore = defineStore('stockItem', () => {
         pushExpiryAsync,
         refreshStockItemAsync,
         deleteStockItemAsync,
+        reset,
     };
 });
 

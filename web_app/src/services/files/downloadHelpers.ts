@@ -13,8 +13,6 @@ export function parseFilename(header: string | null): string | null {
     return match ? match[1]! : null;
 }
 
-/** Trigger a browser download of a blob. Cleans up the object URL
- *  after the click so we don't leak memory across many exports. */
 /** Build an RFC-4180 CSV from rows and hand it to the browser as a download
  *  (finalisation 18-R8 — the import page carried its own escaper + anchor
  *  click). Cells are quoted when they hold a comma, quote, CR or LF. */
@@ -35,6 +33,8 @@ export function downloadCsv(
     triggerSave(new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' }), filename);
 }
 
+/** Trigger a browser download of a blob. Cleans up the object URL
+ *  after the click so we don't leak memory across many exports. */
 export function triggerSave(blob: Blob, filename: string): void {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');

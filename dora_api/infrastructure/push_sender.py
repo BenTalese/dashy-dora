@@ -30,6 +30,8 @@ from pywebpush import WebPushException, webpush
 
 _LOGGER = logging.getLogger(__name__)
 
+_PUSH_TIMEOUT_SECONDS = 10
+
 
 @dataclass(slots=True)
 class _VapidConfig:
@@ -119,6 +121,7 @@ def send_push(
             # was queued while it was offline; longer than that and the
             # alert state is likely stale anyway.
             ttl=86400,
+            timeout=_PUSH_TIMEOUT_SECONDS,
         )
     except WebPushException as exc:
         status = getattr(getattr(exc, "response", None), "status_code", None)

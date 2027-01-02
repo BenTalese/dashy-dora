@@ -70,7 +70,7 @@
                     :nutrition="recipe.nutrition"
                     :left-out="leftOutIngredients"
                     :busy="saveState === 'saving'"
-                    @linked="loadRecipe"
+                    @linked="refreshPantryFacts"
                     @edit-ingredient="onEditGapIngredient"
                     @set-left-out="onSetLeftOut"
                 />
@@ -198,7 +198,7 @@
 
     const router = useRouter();
     const {
-        recipe, form, dirty, saveState, markDirty, onSave, loadRecipe, newVersionLoading, onNewVersion, requestIngredientEdit,
+        recipe, form, dirty, saveState, markDirty, onSave, refreshPantryFacts, newVersionLoading, onNewVersion, requestIngredientEdit,
     } = useRecipeDetail();
     const { dietaryTagOptions } = storeToRefs(useRecipeVocabStore());
     const { isComplex } = useNutritionMode();

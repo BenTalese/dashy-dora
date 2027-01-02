@@ -527,6 +527,18 @@
                         <div :style="{ height: `${rowWindow.padBottom.value}px` }" />
                     </div>
 
+                    <!-- Loading, failed and empty are three different states
+                         (D-007). -->
+                    <CardLoadError
+                        v-else-if="stockLoadFailed"
+                        class="q-mt-md q-mr-md"
+                        line="I couldn't load your stock just now."
+                        @retry="loadPage"
+                    />
+                    <div v-else-if="!stockItemStore.loaded" class="stock-skeleton" aria-busy="true">
+                        <AppSkeleton v-for="n in 8" :key="n" type="rect" width="100%" :height="`${rowHeight - 8}px`" />
+                    </div>
+
                     <!-- Empty state ───────────────────────────────────── -->
                     <!-- Carries its own right margin: the pane's padding moved
                          onto the scrolling list, and this branch isn't it. -->
@@ -660,7 +672,9 @@
 
 <script lang="ts" setup>
     import { appShellStyleFn } from 'src/helpers/appShell';
+    import AppSkeleton from 'src/components/AppSkeleton.vue';
     import BaseTooltip from 'src/components/BaseTooltip.vue';
+    import CardLoadError from 'src/components/dashboard/CardLoadError.vue';
     import { ICONS } from 'src/style/icons';
     import { storeToRefs } from 'pinia';
     import type { QInput } from 'quasar';
@@ -1154,9 +1168,21 @@
     }
     watch(() => route.query.create, () => maybeOpenCreateFromQuery());
 
-    onMounted(async () => {
-        await Promise.all([
-            stockItemStore.ensureLoadedAsync(),
+    const stockLoadFailed = ref(false);
+    async function loadStock() {
+        try {
+            await stockItemStore.ensureLoadedAsync();
+            stockLoadFailed.value = false;
+        } catch {
+            stockLoadFailed.value = !stockItemStore.loaded;
+        }
+    }
+
+    // A lookup that fails leaves its own filter or chip out; it must not stop
+    // the rest of the page (M41 in the 2027-01-02 code review).
+    async function loadPage() {
+        await Promise.allSettled([
+            loadStock(),
             stockLevelStore.ensureLoadedAsync(),
             locationStore.ensureLoadedAsync(),
             shoppingListStore.ensureLoadedAsync(),
@@ -1167,6 +1193,10 @@
             // from the shared cache. Non-blocking-safe (fails soft).
             pantryBeliefs.loadAsync(),
         ]);
+    }
+
+    onMounted(async () => {
+        await loadPage();
         // Apply *after* the supporting data is loaded so the filter chips
         // visibly snap to the linked-from state on the first render.
         applyQueryFilters();
@@ -1175,6 +1205,13 @@
 </script>
 
 <style scoped>
+    .stock-skeleton {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2);
+        padding-right: var(--space-4);
+    }
+
     /* FU-012: bulk-select banner pairs with the FilterBar panel — both use
        the sunken-well treatment. `.dora-subbar` / `.dora-subbar__inner`
        moved to the shared `src/css/subbar.scss` (2026-08-26) when the

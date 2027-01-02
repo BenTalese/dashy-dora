@@ -63,10 +63,10 @@ def _install_fake_smtp(monkeypatch, *, sendmail_exc=None, init_exc=None):
     created: list = []
 
     class _FakeSMTP:
-        def __init__(self, host, port):
+        def __init__(self, host, port, timeout):
             if init_exc is not None:
                 raise init_exc
-            self.host, self.port = host, port
+            self.host, self.port, self.timeout = host, port, timeout
             self.calls: list[tuple] = []
             self.exited = False
             created.append(self)
@@ -190,6 +190,7 @@ def test__send_email__tls_enabled__starttls_with_ssl_context_before_login(monkey
     assert isinstance(starttls_context, ssl.SSLContext)
     assert server.calls[3] == ("login", "dora@test.local", "hunter2")
     assert (server.host, server.port) == ("smtp.test.local", 2525)
+    assert server.timeout == 15
 
 
 def test__send_email__tls_disabled__never_calls_starttls(monkeypatch):

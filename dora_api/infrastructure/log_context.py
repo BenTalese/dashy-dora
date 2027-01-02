@@ -34,10 +34,6 @@ def get_request_id() -> str:
     return _REQUEST_ID.get()
 
 
-def get_user_id() -> str:
-    return _USER_ID.get()
-
-
 def reset_context() -> None:
     _REQUEST_ID.set("-")
     _USER_ID.set("-")

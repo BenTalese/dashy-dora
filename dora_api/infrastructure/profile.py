@@ -99,6 +99,19 @@ def _print_banner(title: list[str], body: list[str]) -> None:
     print("\n".join(lines), file=sys.stderr, flush=True)
 
 
+def _refuse_unknown_profile() -> None:
+    """A typo such as DORA_ENV=prodution must not quietly start Dora in
+    development mode, with its open CORS list and insecure cookies."""
+    raw = (os.environ.get("DORA_ENV") or "").strip().lower()
+    if not raw or raw in _ALIASES:
+        return
+    _print_banner(
+        [f" DORA_ENV={raw} isn't a profile Dora knows. Refusing to start."],
+        [" Use one of: development, production, test."],
+    )
+    sys.exit(1)
+
+
 def validate_production_requirements(extra: Sequence[str] = ()) -> None:
     """Refuse to boot when in production and any required env var is
     missing. Prints a friendly multi-line error listing every missing
@@ -113,6 +126,7 @@ def validate_production_requirements(extra: Sequence[str] = ()) -> None:
     CORS host, no bootstrap admin email, SECRET_KEY is auto-generated
     to the user-data dir). Never set this in a server deployment.
     """
+    _refuse_unknown_profile()
     if not is_production():
         return
     if env_flag("DORA_SKIP_PROD_VALIDATION"):

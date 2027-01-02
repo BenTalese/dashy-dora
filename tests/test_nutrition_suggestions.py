@@ -53,9 +53,14 @@ def test__tokens__Digits__AreNotTokens():
 
 @pytest.mark.parametrize("plural,expected", [
     ("bananas", "banana"), ("tomatoes", "tomato"), ("oats", "oat"),
+    ("strawberries", "strawberry"), ("cherries", "cherry"), ("peaches", "peach"),
+    ("radishes", "radish"), ("leaves", "leaf"), ("loaves", "loaf"),
+    ("olives", "olive"), ("cloves", "clove"), ("slices", "slice"), ("cheeses", "cheese"),
+    ("cookies", "cookie"), ("chillies", "chilli"), ("glasses", "glass"),
 ])
 def test__singular__CommonPlurals__Depluralised(plural, expected):
     assert singular(plural) == expected
+    assert singular(expected) == expected
 
 
 @pytest.mark.parametrize("word", ["oz", "cos", "glass"])
@@ -69,6 +74,9 @@ def test__singular__ShortWordsAndDoubleS__LeftAlone(word):
 
 @pytest.mark.parametrize("item,food", [
     ("Bananas", "Bananas, raw"),
+    ("Strawberry", "Strawberries, raw"),
+    ("Cherry", "Cherries, sweet, raw"),
+    ("Peach", "Peaches, yellow, raw"),
     ("Milk", "Milk, whole, 3.25% milkfat"),
     ("Olive oil", "Oil, olive, salad or cooking"),
     ("Cheddar cheese", "Cheese, cheddar"),

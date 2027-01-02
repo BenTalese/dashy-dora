@@ -22,6 +22,26 @@ top-to-bottom.
 
 ---
 
+## ⚠️ Code review fixes (2027-01-02) — origin FU-1018..1037
+Docker, before the next deploy:
+- [ ] Build and start the container: `docker ps` says healthy, and `docker stop` finishes cleanly.
+- [ ] Kill gunicorn inside it: the container restarts by itself.
+
+Phone, on the installed app over https:
+- [ ] Each home-screen shortcut opens its own page (reinstall first if they look old).
+- [ ] Share a recipe page to Dora: the import opens, filled in.
+- [ ] Hands-free in cook mode: stay quiet for 30 seconds, then speak. It still listens.
+- [ ] Ask Dora "mark milk as opened" with two milks: tap a choice, then try typing one.
+
+Real services:
+- [ ] One push, one evening brief and one forgot-password email arrive, once each.
+- [ ] Desktop app: the log says "Scheduled N job(s)", and Quit is quick.
+
+Anywhere:
+- [ ] Re-download a nutrition dataset with pantry items linked: the links stay.
+- [ ] Restore a backup onto a fresh install: recipes, plans and prices are all there.
+- [ ] With voice on, AI mode replies are read aloud. Tell me if you don't want that.
+
 ## Build: desktop installers (2026-11-14)
 - [ ] Windows, by double-clicking the setup .exe: SmartScreen lets you through with "More info → Run anyway", the tray icon shows, and its Quit stops Dora.
 

@@ -69,7 +69,7 @@ def create_category():
 @has_request_body(VocabularyNameRequest)
 def update_category(category_id: UUID):
     _Request: VocabularyNameRequest = get_request_body()
-    _Response = _handler().rename(category_id, _Request.name)
+    _Response = _handler().update(category_id, _Request.name)
     if _Response.not_found:
         return not_found("Category", category_id)
     if _Response.duplicate:

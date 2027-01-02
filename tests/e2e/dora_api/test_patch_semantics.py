@@ -410,6 +410,7 @@ def test__patch_recipe__notes_only__leaves_every_other_field_unchanged(api):
     assert after["updated_at"] is not None
     before.pop("notes"), after.pop("notes")
     before.pop("updated_at"), after.pop("updated_at")
+    assert after.pop("revision") != before.pop("revision")
     assert after == before
 
 

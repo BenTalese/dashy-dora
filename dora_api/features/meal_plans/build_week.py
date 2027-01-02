@@ -41,6 +41,7 @@ from dora_api.domain.entities.meal_plan_entry import MealPlanEntry
 from dora_api.features.app_settings.access import money_features_enabled
 from dora_api.features.app_settings.clock import household_today
 from dora_api.features.budget.budget import household_budget, period_headroom
+from dora_api.features.meal_plans.plan_dates import PlanDate, check_plan_date
 from dora_api.features.meal_slots.slot_validation import ordered_slot_names
 from dora_api.features.recipes.all_recipes import load_all_recipe_dtos
 # The use-up-stock emphasis reads the cookbook's own "uses expiring" horizon,
@@ -461,7 +462,7 @@ class AutoBuildRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     # The days the user toggled on. One meal is placed per day × slot cell, so
     # there is no separate meal count — the toggles *are* the count.
-    days: List[date] = Field(min_length=1, max_length=WEEK_LENGTH_DAYS)
+    days: List[PlanDate] = Field(min_length=1, max_length=WEEK_LENGTH_DAYS)
     emphasis: str = EMPHASIS_USE_UP_STOCK
     # Empty ⇒ every household slot. A subset ⇒ just those, household-ordered.
     slot_names: List[str] = Field(default_factory=list)
@@ -750,6 +751,10 @@ def week_suggestions():
         week_start = date.fromisoformat(week_start_raw)
     except ValueError:
         return bad_request("week_start must be an ISO date (YYYY-MM-DD).")
+    try:
+        check_plan_date(week_start)
+    except ValueError as exc:
+        return bad_request(str(exc))
 
     try:
         count = int(flask_request.args.get("count", SUGGESTIONS_DEFAULT_COUNT))

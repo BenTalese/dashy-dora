@@ -32,7 +32,8 @@ from dora_api.infrastructure.api_response import (
 )
 from dora_api.infrastructure.audit import emit as audit_emit
 from dora_api.infrastructure.auth_helpers import (
-    hash_password, rate_limit, rate_limit_remaining_seconds, validate_password,
+    hash_password, rate_limit, rate_limit_remaining_seconds, run_in_background,
+    try_send, validate_password,
 )
 from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.email_sender import render_template, send_email
@@ -124,22 +125,21 @@ def change_password():
     # Notification email (best-effort) — same repository as the write.
     user = repo.get(User).by_id(_UserId)
     if user is not None and user.email:
-        try:
-            send_email(
-                to=user.email,
+        run_in_background(
+            try_send,
+            send_email,
+            to=user.email,
+            subject="Your Dashy Dora password was changed",
+            html_body=render_template(
+                "password_changed.html",
                 subject="Your Dashy Dora password was changed",
-                html_body=render_template(
-                    "password_changed.html",
-                    subject="Your Dashy Dora password was changed",
-                    username=user.username,
-                ),
-                text_body=(
-                    f"Hi {user.username}, your Dashy Dora password was just changed. "
-                    "If this wasn't you, contact your admin."
-                ),
-            )
-        except Exception as exc:  # noqa: BLE001
-            _LOGGER.warning("password-changed email send failed: %s", exc)
+                username=user.username,
+            ),
+            text_body=(
+                f"Hi {user.username}, your Dashy Dora password was just changed. "
+                "If this wasn't you, contact your admin."
+            ),
+        )
 
     audit_emit(
         "auth.password.changed",

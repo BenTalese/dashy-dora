@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue';
-import HealthApiService, { invalidateHealthInfo } from 'src/services/api/healthApiService';
+import { createHealthSetting } from 'src/composables/createSettingLoader';
 import { setHouseholdTimezone } from 'src/helpers/weekDates';
 
 // install-wide currency + locale
@@ -10,7 +10,7 @@ import { setHouseholdTimezone } from 'src/helpers/weekDates';
 // effect app-wide.
 //
 // Mirrors `useImagePolicy`: module-level state so the health probe runs
-// once per session, a single inflight promise, plain-getter for non-Vue
+// once per session, plain-getter for non-Vue
 // callers. This module (with `useDateFormat`) IS the locale authority —
 // direct `Intl` wrappers; vue-i18n was removed in finalisation 20-R2.
 
@@ -27,8 +27,6 @@ export interface MoneyPolicy {
 const DEFAULTS: MoneyPolicy = { currency: 'AUD', locale: 'en-AU' };
 
 const policy = ref<MoneyPolicy>({ ...DEFAULTS });
-const loaded = ref(false);
-let inflight: Promise<void> | null = null;
 
 // Cache the formatter — Intl.NumberFormat construction is not free
 // and every money render hits it. Rebuilt when policy changes.
@@ -59,33 +57,19 @@ function getFormatter(): Intl.NumberFormat {
     return cachedFormatter;
 }
 
-function load(): Promise<void> {
-    if (!inflight) {
-        inflight = new HealthApiService()
-            .getInfoAsync()
-            .then((info) => {
-                const server = info.locale_policy;
-                if (!server) return;
-                const currency = (server.currency || '').trim().toUpperCase() || DEFAULTS.currency;
-                const locale = (server.locale || '').trim() || DEFAULTS.locale;
-                policy.value = { currency, locale };
-                // R-021 — the household zone rides on the same policy. Handed
-                // to the date helpers (which own "what day is it"); absent on
-                // older backends, in which case they keep the device clock.
-                // The server-default 'UTC' also means "not configured" and
-                // keeps the device clock — see `setHouseholdTimezone`.
-                setHouseholdTimezone(server.timezone);
-            })
-            .catch(() => {
-                // Health probe failure ⇒ keep the defaults; money still
-                // renders (in AUD/en-AU), no user-visible break.
-            })
-            .finally(() => {
-                loaded.value = true;
-            });
-    }
-    return inflight;
-}
+const setting = createHealthSetting((info) => {
+    const server = info.locale_policy;
+    if (!server) return;
+    const currency = (server.currency || '').trim().toUpperCase() || DEFAULTS.currency;
+    const locale = (server.locale || '').trim() || DEFAULTS.locale;
+    policy.value = { currency, locale };
+    // R-021: the household zone rides on the same policy. Handed
+    // to the date helpers (which own "what day is it"); absent on
+    // older backends, in which case they keep the device clock.
+    // The server-default 'UTC' also means "not configured" and
+    // keeps the device clock, see `setHouseholdTimezone`.
+    setHouseholdTimezone(server.timezone);
+});
 
 /** Format an amount as a money string using the install's currency +
  *  locale. `null`/`undefined`/`NaN` render as a dash so templates don't
@@ -229,26 +213,21 @@ export function nameCollator(): Intl.Collator {
 /** Kick the shared locale/currency probe (idempotent). `useDateFormat` calls
  *  this so date rendering doesn't need its own health round-trip. */
 export function ensureLocalePolicy(): Promise<void> {
-    return load();
+    return setting.load();
 }
 
 /** Force-reload from the server. The admin UI calls this after saving
  *  a new currency/locale so subsequent renders pick it up without a
  *  full page reload. */
 export function refreshMoneyPolicy(): Promise<void> {
-    loaded.value = false;
-    inflight = null;
-    invalidateHealthInfo();
-    cachedFormatter = null;
-    cachedFor = '';
-    return load();
+    return setting.refresh();
 }
 
 export function useMoney() {
-    void load();
+    void setting.load();
     return {
         moneyPolicy: policy,
-        moneyPolicyLoaded: loaded,
+        moneyPolicyLoaded: setting.loaded,
         formatMoney,
         currencySymbol: computed(() => currencySymbol()),
         refreshMoneyPolicy,

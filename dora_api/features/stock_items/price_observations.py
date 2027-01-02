@@ -121,6 +121,10 @@ class PriceObservationHandler:
         if failure is not None:
             return failure
 
+        # A harvested line of unknown size ("1 ea") stays that way only while the
+        # amount is left alone; typing another amount or unit gives it a size.
+        if unit_def.canonical != match.unit or request.total_measure != match.total_measure:
+            match.is_sizeless = False
         match.total_price = float(request.total_price)
         match.total_measure = float(request.total_measure)
         match.unit = unit_def.canonical

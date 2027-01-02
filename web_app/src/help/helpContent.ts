@@ -1135,8 +1135,9 @@ export const HELP_TOPICS: HelpTopic[] = [
             {
                 slug: 'backup',
                 title: 'Back up your install',
-                summary: 'Everything Dora knows, saved to one file in the Backup library on the server. Download any of them to keep a copy elsewhere.',
-                note: 'Passwords and secrets are never included. Backups are manual.',
+                summary: 'Your pantry, shopping, prices, recipes, meal plans and their history, photos included, saved to one file in the Backup library on the server. Download any of them to keep a copy elsewhere.',
+                how: 'Accounts, system settings, assistant providers and historic shop prices are under Optional, and off until you tick them.',
+                note: 'Never included: passwords, API keys, alert snoozes, the audit log and nutrition foods no pantry item is linked to. Backups are manual.',
                 path: '/settings/admin/data/backup',
                 image: 'backup',
                 imageAlt: 'Backup and restore',
@@ -1144,8 +1145,8 @@ export const HELP_TOPICS: HelpTopic[] = [
             {
                 slug: 'restore',
                 title: 'Restore a backup',
-                summary: 'Brings rows in. Rows that already exist are skipped, never overwritten. From a file you first see a preview and pick exactly what to bring.',
-                note: 'Restore adds, it does not delete. Reload afterwards.',
+                summary: 'Brings rows in. Rows that already exist are skipped, never overwritten: a recipe, list or week you already have stays as it is now. From a file you first see a preview and pick exactly what to bring.',
+                note: 'Restore adds, it does not delete. Restored accounts need a new password, and API keys need making again. Reload afterwards.',
             },
             {
                 slug: 'import-spreadsheet',

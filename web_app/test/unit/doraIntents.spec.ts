@@ -67,6 +67,14 @@ describe('detectIntent — intent routing corpus', () => {
         ["what's the plan this week", 'weeks_meals'],
         ['upcoming meals', 'weeks_meals'],
 
+        // A word inside another word is not that word (FU-1032).
+        ['do we have chicken', 'fallback'],
+        ['is the family home', 'fallback'],
+        ['add 2 eggs to my list', 'add_to_list'],
+        ['200g to oz please', 'convert'],
+        ['any breakfast ideas', 'find_recipe'],
+        ['where’s the rice', 'where_is'],
+
         // unknown → fallback
         ['asdfghjkl', 'fallback'],
         ['xyzzy plugh', 'fallback'],
@@ -138,6 +146,17 @@ describe('extractAddToListItems — add-to-list parsing corpus', () => {
 
     it('lower-cases and trims consistently', () => {
         expect(extractAddToListItems('  ADD  Milk  ')).toEqual(['milk']);
+    });
+});
+
+describe('runIntent: unit conversion', () => {
+    it.each([
+        ['1 g to kg', '1 g ≈ 0.001 kg.'],
+        ['1 mg to kg', '1 mg ≈ 0.000001 kg.'],
+        ['200g to oz please', '200 g ≈ 7.05 oz.'],
+        ['2 kg to g', '2 kg ≈ 2000 g.'],
+    ])('%j answers %j', async (prompt, answer) => {
+        expect((await runIntent('convert', { currentPath: '/' } as DoraContext, prompt)).text).toBe(answer);
     });
 });
 

@@ -122,12 +122,15 @@ export function useDoraContext(currentUser: () => AuthenticatedUser | null) {
                     timeOfDay: r.time_of_day ?? null,
                 }));
             },
-            getShoppingLists: () => shoppingListStore.summaries.map((l) => ({
-                id: l.shopping_list_id,
-                name: l.display_name,
-                itemCount: l.line_count,
-                isQuickAddTarget: l.shopping_list_id === shoppingListStore.quickAddTargetListId,
-            })),
+            // A finished list is a receipt, not one that's on the go.
+            getShoppingLists: () => shoppingListStore.summaries
+                .filter((l) => l.status === 'active')
+                .map((l) => ({
+                    id: l.shopping_list_id,
+                    name: l.display_name,
+                    itemCount: l.line_count,
+                    isQuickAddTarget: l.shopping_list_id === shoppingListStore.quickAddTargetListId,
+                })),
             getMealPlan: () => {
                 const plans = mealStore.mealPlans;
                 if (!plans || plans.length === 0) return null;

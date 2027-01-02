@@ -35,7 +35,6 @@ unchanged. (The catalog defaults leave pitch at 0 so the bundled experience
 never needs ffmpeg.)
 """
 import logging
-import os
 import shutil
 import struct
 import subprocess

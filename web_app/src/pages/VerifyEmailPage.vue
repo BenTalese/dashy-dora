@@ -71,7 +71,7 @@
     import { computed, onMounted, ref } from 'vue';
     import { useRoute } from 'vue-router';
     import AuthApiService from 'src/services/api/authApiService';
-    import { isAlreadyNotified } from 'src/services/errorHandling/apiErrorHandler';
+    import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
 
     const $q = useQuasar();
     const route = useRoute();
@@ -121,7 +121,8 @@
             if (!isAlreadyNotified(err)) {
                 $q.notify({
                     type: 'negative',
-                    message: err instanceof Error ? err.message : 'Could not send.',
+                    message: 'Could not send.',
+                    caption: toastCaption(err),
                 });
             }
         } finally {

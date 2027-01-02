@@ -331,3 +331,14 @@ def test__unit_systems__EveryCanonicalUnit__IsOfferedBySomething():
         and udef.dimension != units.TEMPERATURE
     }
     assert orphans == set()
+
+
+def test_leaves_are_a_piece_not_a_pack():
+    """"6 leaves" used to miss the piece words and be billed as six packs."""
+    assert units.is_sub_item_unit("leaves")
+    assert units.is_sub_item_unit("cloves")
+
+
+def test_every_table_unit_abbreviation_takes_a_plural():
+    for plural, singular in (("tsps", "tsp"), ("tbsps", "tbsp"), ("kgs", "kg"), ("mls", "ml")):
+        assert units.find_unit(plural) == units.find_unit(singular)

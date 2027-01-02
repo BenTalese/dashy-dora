@@ -28,9 +28,13 @@ import threading
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, Iterable, Optional, Tuple
+from http.client import HTTPException
+from typing import Dict, Iterable, List, Optional, Tuple
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from uuid import uuid4
+from uuid import UUID, uuid4
+
+from sqlalchemy import bindparam, delete, func, insert, inspect, select, update
 
 from dora_api.domain.entities.nutrition_food import (
     NUTRITION_SOURCE_USDA_FOUNDATION,
@@ -38,12 +42,12 @@ from dora_api.domain.entities.nutrition_food import (
     NutritionFood,
 )
 from dora_api.domain.entities.nutrition_portion import NutritionPortion
+from dora_api.domain.entities.stock_item import StockItem
 from dora_api.features.help.version_info import GITHUB_URL
 from dora_api.features.nutrition.food_categories import normalise_category
 from dora_api.features.nutrition.nutrients import (USDA_NUTRIENT_ATTRS,
                                                    USDA_NUTRIENT_RANK,
                                                    to_float)
-from dora_api.persistence.field import EntityField as Field
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -88,15 +92,8 @@ _USER_AGENT = f"DashyDora (nutrition dataset import; +{GITHUB_URL})"
 @dataclass(frozen=True, slots=True)
 class ParsedPortion:
     """A portion as the CSV states it, linked by USDA's `fdc_id` rather than by
-    a `NutritionFood.id`.
-
-    Deliberately *not* a `NutritionPortion`: `repository.add()` assigns a fresh
-    id to every entity it stores (that's the house convention — the repository
-    owns identity), so a food's real id doesn't exist until after it's added.
-    Building portions against parse-time ids produced 14,449 rows pointing at
-    ids that were never stored, and the whole import died on a foreign-key
-    violation at the first flush. The link is resolved in `_replace_dataset`,
-    after the foods are in.
+    a `NutritionFood.id`: a food that is already installed keeps its stored id,
+    which the parser can't know. `_replace_dataset` resolves the link.
     """
     fdc_id: str
     amount: float
@@ -131,6 +128,8 @@ class ImportState:
     bytes_done: int = 0
     bytes_total: int = 0      # 0 = the server didn't say
     rows_done: int = 0
+    # Stock items whose food isn't in the release just installed.
+    unlinked_items: int = 0
     error: Optional[str] = None
     # FU-636: the release link is dead (404), so the page offers the USDA
     # downloads page and a field for the current link instead of a retry.
@@ -152,12 +151,6 @@ def default_url(source: str) -> str:
 def state_for(source: str) -> ImportState:
     with _LOCK:
         return _STATE.get(source, ImportState())
-
-
-def is_running(source: str) -> bool:
-    with _LOCK:
-        state = _STATE.get(source)
-        return state is not None and state.phase in ("downloading", "parsing", "saving")
 
 
 def start_import(source: str, url: str | None = None) -> ImportState:
@@ -221,39 +214,43 @@ def _run_import(source: str, url: str) -> None:
 
         _set(source, phase="saving", foods=len(foods), portions=len(portions))
         with app.app_context():
-            _replace_dataset(SqlAlchemyRepository(), source, foods, portions)
+            unlinked = _replace_dataset(SqlAlchemyRepository(), source, foods, portions)
 
-        _set(source, phase="done", error=None)
+        _set(source, phase="done", error=None, unlinked_items=unlinked)
         _LOGGER.info(
-            "Imported nutrition dataset '%s': %d foods, %d portions",
-            source, len(foods), len(portions),
+            "Imported nutrition dataset '%s': %d foods, %d portions, %d stock items unlinked",
+            source, len(foods), len(portions), unlinked,
         )
     except Exception as exc:  # noqa: BLE001 — any failure becomes UI state
         _LOGGER.exception("Nutrition dataset import failed for '%s'", source)
-        raw = str(exc) or exc.__class__.__name__
-        _set(source, phase="error", error=_friendly_error(raw),
-             release_gone="HTTP Error 404" in raw)
+        _set(source, phase="error", error=_friendly_error(exc),
+             release_gone=isinstance(exc, HTTPError) and exc.code == 404)
 
 
 # Every failure here reaches the user as a line of text under a dead button,
 # so each one has to say what to do next. Raw urllib strings ("HTTP Error 403:
 # Forbidden") tell an admin nothing about which of these situations they're in.
-def _friendly_error(message: str) -> str:
-    if "HTTP Error 404" in message:
+def _friendly_error(exc: Exception) -> str:
+    status = exc.code if isinstance(exc, HTTPError) else None
+    if status == 404:
         return (
             "That release link no longer works, so USDA has probably replaced "
             "it with a newer one. Open the USDA downloads page, copy the current CSV "
             "link and paste it below."
         )
-    if "HTTP Error 403" in message:
+    if status == 403:
         return (
             "The download was refused (403). If you pasted a custom URL, check "
             "it points at fdc.nal.usda.gov. The www.usda.gov mirror blocks "
             "automated downloads."
         )
-    if "urlopen error" in message or "timed out" in message.lower():
-        return f"Couldn't reach USDA to download the dataset ({message})."
-    return message
+    if isinstance(exc, (OSError, HTTPException)):
+        return "USDA isn't answering right now. Try again in a few minutes."
+    if isinstance(exc, zipfile.BadZipFile):
+        return "That download isn't a zip file. Check the link."
+    if isinstance(exc, ValueError):
+        return str(exc)
+    return "That import failed. The foods you had are unchanged."
 
 
 # How much has to arrive before the state is updated again. The admin page
@@ -491,48 +488,84 @@ def _parse_portions(archive: zipfile.ZipFile, foods: Dict[str, NutritionFood]) -
     return portions
 
 
-def _replace_dataset(repository, source: str, foods, portions) -> None:  # noqa: ANN001
-    """Swap a dataset wholesale: delete this source's rows, insert the new set.
+# Ids per statement, well under SQLite's bound-parameter limit.
+_ID_BATCH = 500
+# Rows per INSERT or UPDATE batch, so a big dataset isn't copied into one list
+# of dicts on top of the parsed foods.
+_ROW_BATCH = 5_000
 
-    Whole-replace rather than upsert because a re-import is "take the current
-    release", and reconciling ~8k rows one-by-one would be slower and buy
-    nothing. StockItem links are `SET NULL` on delete, so a re-import quietly
-    unlinks items rather than cascading into the pantry — the honest failure
-    mode, and the reason re-import isn't offered casually in the UI.
+
+def _batches(rows: list, size: int) -> Iterable[list]:
+    for start in range(0, len(rows), size):
+        yield rows[start:start + size]
+
+
+def _replace_dataset(
+    repository, source: str, foods: List[NutritionFood], portions: List[ParsedPortion],  # noqa: ANN001
+) -> int:
+    """Swap a dataset for a new release in one transaction, and return how many
+    stock items lost their food because the release no longer has it.
+
+    A food that is in both releases is updated in place, matched on USDA's
+    `source_ref`. It keeps its id, so every stock item linked to it stays
+    linked. Portions have nothing pointing at them and are replaced outright.
     """
-    existing = repository.get(NutritionFood).where(
-        Field(NutritionFood, NutritionFood.Fields.SOURCE).eq(source)
-    ).all()
-    for food in existing:
-        # Portions cascade on the FK; only the foods need removing explicitly.
-        repository.remove(food)
-    repository.save_changes()
+    session = repository.session
+    try:
+        unlinked = _swap_rows(session, source, foods, portions)
+        repository.save_changes()
+    except Exception:
+        session.rollback()
+        raise
+    return unlinked
 
-    # Foods are committed **before** portions, and that ordering is load-bearing.
-    # `NutritionPortion.nutrition_food_id` is a plain UUID column with no ORM
-    # relationship (R-032), so SQLAlchemy's unit of work has no dependency graph
-    # to sort by and is free to flush portions first — which it does, and every
-    # row then fails the foreign key. The synthetic fixture the parser tests use
-    # never caught it because those tests don't touch the database; the real
-    # 8k-row SR Legacy import fails on the first flush.
-    for food in foods:
-        repository.add(food)
-    repository.save_changes()
 
-    # Only now do the foods have their real ids — `repository.add()` assigns a
-    # fresh one to every entity, discarding whatever it was constructed with.
-    # So the parse-time link (USDA's `fdc_id`) is resolved here, against ids
-    # that actually exist.
-    id_by_fdc_id = {food.source_ref: food.id for food in foods}
-    for portion in portions:
-        food_id = id_by_fdc_id.get(portion.fdc_id)
-        if food_id is None:
-            continue
-        repository.add(NutritionPortion(
-            id = uuid4(),
-            nutrition_food_id = food_id,
-            amount = portion.amount,
-            measure = portion.measure,
-            gram_weight = portion.gram_weight,
-        ))
-    repository.save_changes()
+def _swap_rows(session, source: str, foods: List[NutritionFood], portions: List[ParsedPortion]) -> int:  # noqa: ANN001
+    food_table = inspect(NutritionFood).local_table
+    portion_table = inspect(NutritionPortion).local_table
+
+    stored_ids: Dict[str, UUID] = dict(session.execute(
+        select(food_table.c.source_ref, food_table.c.id).where(food_table.c.source == source)
+    ).tuples().all())
+    id_by_ref = {food.source_ref: stored_ids.get(food.source_ref) or uuid4() for food in foods}
+
+    session.execute(delete(portion_table).where(portion_table.c.nutrition_food_id.in_(
+        select(food_table.c.id).where(food_table.c.source == source)
+    )))
+
+    # Removing a food clears the links to it (`ON DELETE SET NULL`).
+    unlinked = 0
+    gone = [food_id for ref, food_id in stored_ids.items() if ref not in id_by_ref]
+    for ids in _batches(gone, _ID_BATCH):
+        unlinked += session.execute(
+            select(func.count()).select_from(StockItem).where(StockItem.nutrition_food_id.in_(ids))
+        ).scalar_one()
+        session.execute(delete(food_table).where(food_table.c.id.in_(ids)))
+
+    columns = [column.name for column in food_table.columns if column.name != "id"]
+    kept = [food for food in foods if food.source_ref in stored_ids]
+    new = [food for food in foods if food.source_ref not in stored_ids]
+    update_by_id = update(food_table).where(food_table.c.id == bindparam("stored_id"))
+    for batch in _batches(kept, _ROW_BATCH):
+        session.execute(update_by_id, [
+            {"stored_id": id_by_ref[food.source_ref], **{c: getattr(food, c) for c in columns}}
+            for food in batch
+        ])
+    for batch in _batches(new, _ROW_BATCH):
+        session.execute(insert(food_table), [
+            {"id": id_by_ref[food.source_ref], **{c: getattr(food, c) for c in columns}}
+            for food in batch
+        ])
+    usable = [portion for portion in portions if portion.fdc_id in id_by_ref]
+    for batch in _batches(usable, _ROW_BATCH):
+        session.execute(insert(portion_table), [
+            {
+                "id": uuid4(),
+                "nutrition_food_id": id_by_ref[portion.fdc_id],
+                "amount": portion.amount,
+                "measure": portion.measure,
+                "gram_weight": portion.gram_weight,
+            }
+            for portion in batch
+        ])
+    return unlinked

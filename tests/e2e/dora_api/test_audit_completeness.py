@@ -301,6 +301,7 @@ _EXCLUDED_FROM_BEHAVIOURAL: dict[str, str] = {
     "ask_assistant": "calls the LLM",
     "commit_action": "assistant action needs a staged plan",
     "confirm_action": "assistant action needs a staged plan",
+    "propose_action": "plans an assistant action; writes nothing",
     "probe_assistant": "calls the LLM",
     "synthesize": "TTS synthesis (audio bytes / external engine)",
     "download_voice": "downloads a voice model",

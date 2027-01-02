@@ -21,6 +21,8 @@ VALID_OPERATORS = frozenset({"eq", "ne", "lt", "gt", "le", "ge", "ct"})
 VALID_DIRECTIONS = frozenset({"asc", "desc"})
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 500
+# The largest integer both datastores can bind.
+MAX_SQL_INTEGER = 2**63 - 1
 
 
 class InvalidQueryParameter(ValueError):
@@ -109,10 +111,13 @@ def parse_query_options(args: MultiDict[str, str]) -> QueryOptions:
     if limit > MAX_LIMIT:
         limit = MAX_LIMIT
 
-    return QueryOptions(
+    options = QueryOptions(
         filters=tuple(filters),
         sort=sort,
         page=page,
         limit=limit,
     )
+    if options.offset > MAX_SQL_INTEGER:
+        raise InvalidQueryParameter("'page' is too large.")
+    return options
 

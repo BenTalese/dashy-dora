@@ -37,6 +37,7 @@ import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
+from sqlalchemy.engine import make_url
 
 from tests.db_backend import IS_POSTGRES, postgres_url
 
@@ -149,10 +150,10 @@ def _run_migration(temp_db: Path, body: str) -> subprocess.CompletedProcess:
     # at module scope, which pytest executes at collection time for the whole
     # process) would silently override the temp DB and make the child migrate the
     # wrong file — leaving temp_db empty (missing-tables / no-file failures that
-    # only reproduce in the full-suite run, not in isolation). Drop it so the
+    # only reproduce in the full-suite run, not in isolation). Blank it so the
     # temp `DORA_DB_PATH` is authoritative. (The Postgres test below builds its
     # own env with DORA_DB_URL set deliberately — it doesn't use this helper.)
-    env.pop("DORA_DB_URL", None)
+    env["DORA_DB_URL"] = ""
     return subprocess.run(
         [sys.executable, "-c", code],
         cwd=str(_REPO_ROOT),
@@ -492,6 +493,52 @@ def test__migrations__sqlite_rebuilds_keep_rows_and_convert_string_ids(temp_db_p
     assert items == 2
 
 
+@pytest.mark.slow
+def test__migrations__ingredient_order_keeps_what_people_saw(temp_db_path):
+    """c4a8f2d6b1e3 numbers each recipe's ingredients in their existing order."""
+    _upgrade_to(temp_db_path, "b7e2d5a9c4f1")
+    soup, cake = uuid.uuid4().bytes, uuid.uuid4().bytes
+    with _sqlite(temp_db_path) as conn:
+        _insert(conn, "Recipe", id=soup, name="Soup")
+        _insert(conn, "Recipe", id=cake, name="Cake")
+        for recipe, text in ((soup, "onion"), (cake, "flour"), (soup, "stock"), (cake, "eggs"), (soup, "salt")):
+            _insert(conn, "RecipeIngredient", recipe_id=recipe, raw_text=text)
+
+    _upgrade_to(temp_db_path, "head")
+
+    with _sqlite(temp_db_path) as conn:
+        rows = conn.execute('SELECT recipe_id, raw_text, sequence FROM "RecipeIngredient"').fetchall()
+    assert set(rows) == {
+        (soup, "onion", 0), (soup, "stock", 1), (soup, "salt", 2), (cake, "flour", 0), (cake, "eggs", 1),
+    }
+
+
+@pytest.mark.slow
+def test__migrations__failed_upgrade_leaves_the_database_as_it_was(temp_db_path):
+    """A SQLite upgrade is all or nothing, so a boot killed or failing part way
+    can be retried, and the last good database is kept beside it."""
+    _upgrade_to(temp_db_path, "c5a8e1f7d3b2")
+    with _sqlite(temp_db_path) as conn:
+        before = sorted(conn.execute("SELECT name, sql FROM sqlite_master").fetchall(), key=str)
+
+    # Fails in the newest revision, after every earlier one has run.
+    result = _run_migration(temp_db_path, """
+import sqlalchemy as sa
+from alembic import op
+op.create_index = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('stopped here'))
+flask_migrate.upgrade()
+""")
+    assert result.returncode != 0
+
+    with _sqlite(temp_db_path) as conn:
+        after = sorted(conn.execute("SELECT name, sql FROM sqlite_master").fetchall(), key=str)
+        version = conn.execute("SELECT version_num FROM alembic_version").fetchall()
+    assert after == before
+    assert version == [("c5a8e1f7d3b2",)]
+    assert Path(f"{temp_db_path}.before-upgrade").exists()
+    _upgrade_to(temp_db_path, "head")
+
+
 # A dedicated disposable URL wins; otherwise, when the suite itself is already
 # running on Postgres (`DORA_TEST_DB=postgres`), use that database.
 _POSTGRES_MIGRATION_URL = os.environ.get("DORA_TEST_POSTGRES_URL") or (
@@ -503,11 +550,13 @@ _POSTGRES_MIGRATION_URL = os.environ.get("DORA_TEST_POSTGRES_URL") or (
     _POSTGRES_MIGRATION_URL is None,
     reason="needs Postgres (DORA_TEST_POSTGRES_URL, or DORA_TEST_DB=postgres) — gate on FU-405 CI matrix",
 )
-def test__migrations__upgrade_head_runs_on_postgres():
-    """R-005 portability: the full stack must apply on Postgres too. Gated on
-    a disposable Postgres URL provided by CI (FU-405), or the suite's own
-    Postgres when it runs with `DORA_TEST_DB=postgres` (where the schema is
-    usually already at head, so this proves `upgrade head` is a clean no-op)."""
+def test__migrations__upgrade_head_from_empty_succeeds_on_postgres():
+    """R-005 portability: a new install on an empty Postgres. Uses a database
+    of its own, because the suite's is usually already at head, which would
+    prove nothing."""
+    name = f"dora_migrations_test_{uuid.uuid4().hex[:12]}"
+    server = create_engine(_POSTGRES_MIGRATION_URL, isolation_level="AUTOCOMMIT")
+    url = make_url(_POSTGRES_MIGRATION_URL).set(database=name)
     code = (
         "import flask_migrate\n"
         "from dora_api.app import app\n"
@@ -515,11 +564,23 @@ def test__migrations__upgrade_head_runs_on_postgres():
         "    flask_migrate.upgrade()\n"
         "print('MIGRATION_OK')\n"
     )
-    env = {**os.environ, "DORA_DB_URL": _POSTGRES_MIGRATION_URL}
-    result = subprocess.run(
-        [sys.executable, "-c", code], cwd=str(_REPO_ROOT), env=env,
-        capture_output=True, text=True, timeout=300,
-    )
-    assert result.returncode == 0 and "MIGRATION_OK" in result.stdout, (
-        f"`upgrade head` failed on Postgres:\n{result.stdout}\n{result.stderr}"
-    )
+    with server.connect() as conn:
+        conn.exec_driver_sql(f'CREATE DATABASE "{name}"')
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(_REPO_ROOT),
+            env={**os.environ, "DORA_DB_URL": url.render_as_string(hide_password=False)},
+            capture_output=True, text=True, timeout=300,
+        )
+        assert result.returncode == 0 and "MIGRATION_OK" in result.stdout, (
+            f"`upgrade head` failed on an empty Postgres:\n{result.stdout}\n{result.stderr}"
+        )
+        migrated = create_engine(url)
+        try:
+            assert "Recipe" in inspect(migrated).get_table_names()
+        finally:
+            migrated.dispose()
+    finally:
+        with server.connect() as conn:
+            conn.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        server.dispose()

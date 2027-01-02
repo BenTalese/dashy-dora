@@ -817,3 +817,17 @@ def test__price_samples__sizeless_and_count_sized_lines_do_not_mix():
         (5.00, _dt(60), None, None),
     ])
     assert [round(p, 2) for p, _ in sizeless_first] == [5.50, 5.00]
+
+
+def test_cheap_old_price_is_not_called_cheapest_in_three_months():
+    old = _rich_history_inputs(price_samples=[
+        (2.00, _dt(200)), (4.00, _dt(230)), (4.00, _dt(260)), (4.00, _dt(290)),
+        (4.00, _dt(320)),
+    ])
+    assert not [r for r in compose_verdict(old).reasons if "3 months" in r.label]
+
+
+def test_waste_rate_never_reads_above_every_time():
+    verdict = compose_verdict(_rich_history_inputs(waste_events_12mo=9, purchases_12mo=4))
+    labels = [r.label for r in verdict.reasons if r.axis == "waste"]
+    assert labels == ["You've wasted this 100% of the time"]

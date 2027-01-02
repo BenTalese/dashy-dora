@@ -35,7 +35,7 @@ from dora_api.domain.entities.nutrition_food import (
 )
 from dora_api.domain.entities.stock_item import StockItem
 from dora_api.features.nutrition.catalogue_vocabulary import in_catalogue_words
-from dora_api.features.nutrition.text_matching import normalised, tokens
+from dora_api.features.nutrition.text_matching import normalised, search_spellings, tokens
 from dora_api.infrastructure.ports import Repository
 from dora_api.persistence.bool_operation import Or
 from dora_api.persistence.field import EntityField as Field
@@ -73,9 +73,6 @@ _EXTRA_WORD_PENALTY = 0.4
 # "oz" would drag in half the catalogue for nothing. They still *score* if the
 # row is fetched by a longer sibling token.
 _MIN_CANDIDATE_TOKEN = 3
-# Per-token fetch cap on the single-item path. A stock item named "chicken"
-# would otherwise pull every chicken row in SR Legacy to score one suggestion.
-_MAX_CANDIDATES_PER_TOKEN = 300
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,13 +195,15 @@ def suggest_for_name(repository: Repository, item_name: str) -> FoodSuggestion |
     name_field = Field(NutritionFood, NutritionFood.Fields.NAME)
     # Longest tokens first, capped — the most distinctive word in the name is
     # the one most likely to pull the right row, and three LIKEs is plenty.
-    conditions = [name_field.contains(token) for token in search_tokens[:3]]
+    conditions = [
+        name_field.contains(spelling)
+        for token in search_tokens[:3] for spelling in search_spellings(token)
+    ]
     condition = conditions[0]
     for extra in conditions[1:]:
         condition = Or(condition, extra)
 
-    candidates = repository.get(NutritionFood).where(condition).all()
-    return _best(item_name, candidates[:_MAX_CANDIDATES_PER_TOKEN * len(conditions)])
+    return _best(item_name, repository.get(NutritionFood).where(condition).all())
 
 
 def _unmatched_condition():

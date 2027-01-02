@@ -30,6 +30,7 @@ from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.utils import get_request_body
 from dora_api.features.shopping_lists._line_defaults import apply_line_defaults
 from dora_api.persistence.field import EntityField
+from dora_api.persistence.row_lock import serialise_on
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from dora_api.infrastructure.ports import Repository
 from dora_api.features.stock_items.expiry_change import apply_expiry_change
@@ -359,15 +360,16 @@ class UpdateStockItemHandler:
         new_seq = new_level.sequence
         if previous_seq is None or new_seq <= previous_seq:
             return
-        recipe_name: str | None = None
+        # A recipe deleted mid-cook still used the ingredient, so the drop is
+        # recorded without it.
+        recipe: Recipe | None = None
         if request.consumption_recipe_id is not None:
             recipe = self.repository.get(Recipe).by_id(request.consumption_recipe_id)
-            recipe_name = recipe.name if recipe else None
         self.repository.add(ConsumptionEvent(
             stock_item_id = stock_item.id,
             stock_item_name = stock_item.name,
-            recipe_id = request.consumption_recipe_id,
-            recipe_name = recipe_name,
+            recipe_id = recipe.id if recipe else None,
+            recipe_name = recipe.name if recipe else None,
             source = source,
             from_sequence = previous_seq,
             to_sequence = new_seq,
@@ -430,9 +432,13 @@ class UpdateStockItemHandler:
         if target is None:
             return None
 
+        # Someone may be adding the same item by hand right now.
+        serialise_on(self.repository, ShoppingList, target.id)
         siblings = self.repository.get(ShoppingListLine).all(
             EntityField(ShoppingListLine, "shopping_list_id").eq(target.id)
         )
+        if any(l.stock_item_id == stock_item.id for l in siblings):
+            return None
         next_sequence = (max((l.sequence for l in siblings), default=-1)) + 1
         line = ShoppingListLine(
             shopping_list_id=target.id,

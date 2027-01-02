@@ -85,6 +85,25 @@ export interface StocktakeSessionItem extends StocktakeItemBase {
      *  through `formatLocation(…, 'full')`. Empty when the item has no
      *  location. */
     stock_location_breadcrumb: string[];
+    /** Review rows only: the level "That's right" records (server-decided).
+     *  Differs from `stock_level_id` when Dora believes something else. */
+    agreed_level_id: string | null;
+}
+
+/** One Review row the user agreed with, carrying the level they saw. */
+export interface StocktakeAgreedItem {
+    stock_item_id: string;
+    stock_level_id: string | null;
+}
+
+export interface BulkCheckResponse {
+    /** Items whose recorded level was confirmed as it stands. */
+    checked: number;
+    /** Items moved to the level Dora believed. */
+    changed_ids: string[];
+    /** Items whose level moved since the page loaded. Nothing was written. */
+    stale_ids: string[];
+    auto_added: { shopping_list_id: string; stock_item_ids: string[] } | null;
 }
 
 /** A Sweep row: what left rotation, when, and off the back of what. */
@@ -152,8 +171,9 @@ export default class StocktakeApiService {
             `/stock-items/${encodeURIComponent(stockItemId)}/snooze`, {},
         );
 
-    bulkCheckAsync = async (ids: string[]): Promise<{ checked: number }> =>
-        await this.http.post<{ checked: number }, { ids: string[] }>(
-            '/stocktake/bulk-check', { ids },
+    /** Agree with a set of Review rows. */
+    bulkCheckAsync = async (items: StocktakeAgreedItem[]): Promise<BulkCheckResponse> =>
+        await this.http.post<BulkCheckResponse, { items: StocktakeAgreedItem[] }>(
+            '/stocktake/bulk-check', { items },
         );
 }

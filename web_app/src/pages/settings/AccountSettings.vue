@@ -181,6 +181,7 @@
     import type { ProcessedImage } from 'src/services/files/imageService';
     import { useUnsavedChangesGuard } from 'src/composables/useUnsavedChangesGuard';
     import { usePasswordPolicy } from 'src/composables/usePasswordPolicy';
+    import { describeApiError } from 'src/services/errorHandling/apiErrorHandler';
 
     const { hint: passwordHint, longEnough: passwordLongEnough } = usePasswordPolicy();
     const authStore = useAuthStore();
@@ -211,7 +212,7 @@
             await authStore.updateMeAsync({ image: dataUrl });
             notifySuccess('Profile picture updated.');
         } catch (err) {
-            imageError.value = err instanceof Error ? err.message : 'Could not update your profile picture.';
+            imageError.value = describeApiError(err) || 'Could not update your profile picture.';
             notifyError('Could not update your profile picture.', err);
         } finally {
             savingImage.value = false;

@@ -17,9 +17,10 @@ name: Release
 #      its photo reader fails the release. Neither is code-signed
 #      (FU-1003); the README's install section has the SmartScreen step.
 #   3. Builds the monolithic Docker image (linux/amd64) and pushes it
-#      to ghcr.io tagged BOTH `vX.Y.Z` AND `latest` so pin-this-version
-#      deploys + self-hosters tracking latest both work. Runs only once
-#      every installer has built, so a broken installer publishes nothing.
+#      to ghcr.io tagged `vX.Y.Z`. A full release also moves `latest`, for
+#      self-hosters who track it; a pre-release (`v0.3.0-rc.1`) never does.
+#      Runs only once every installer has built, so a broken installer
+#      publishes nothing.
 #   4. Cuts a GitHub Release with the matching tag, this version's
 #      CHANGELOG.md section as the body and the installers attached.
 #
@@ -321,7 +322,7 @@ jobs:
                   push: ${{ !inputs.dry_run }}
                   tags: |
                       ${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.version }}
-                      ${{ needs.prepare.outputs.image }}:latest
+                      ${{ !contains(needs.prepare.outputs.version, '-') && format('{0}:latest', needs.prepare.outputs.image) || '' }}
                   build-args: |
                       DORA_BUILD_ID=${{ needs.prepare.outputs.sha }}
                   cache-from: type=gha

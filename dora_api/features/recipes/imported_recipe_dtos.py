@@ -19,7 +19,7 @@ from uuid import UUID
 @dataclass(frozen=True, slots=True)
 class ImportedIngredientDto:
     raw_text: str
-    # Best-guess stock item match; null when nothing tracked is close enough.
+    # The pantry item this plainly is; null when nothing tracked is.
     stock_item_id: UUID | None
     stock_item_name: str | None
     match_score: int  # 0-100; ignored when stock_item_id is null.

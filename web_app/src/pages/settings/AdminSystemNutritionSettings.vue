@@ -329,6 +329,15 @@
         return `${formatNumber(bytes / (1024 * 1024), { digits: 1, minDigits: 1 })} MB`;
     }
 
+    function installedLine(source: NutritionSourceStatus): string {
+        const lost = source.unlinked_items ?? 0;
+        if (lost === 0) return 'Installed and searchable.';
+        return `Installed and searchable. ${formatNumber(lost, { digits: 0 })} `
+            + (lost === 1
+                ? "stock item lost its food, which isn't in this release."
+                : "stock items lost their foods, which aren't in this release.");
+    }
+
     function statusLine(source: NutritionSourceStatus): string {
         switch (source.phase) {
             case 'downloading': {
@@ -356,9 +365,7 @@
             }
             case 'error': return source.error ?? 'That download failed.';
             default:
-                return source.available
-                    ? 'Installed and searchable.'
-                    : 'Not downloaded yet.';
+                return source.available ? installedLine(source) : 'Not downloaded yet.';
         }
     }
 

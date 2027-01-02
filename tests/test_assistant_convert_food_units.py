@@ -22,3 +22,8 @@ def test__stick_of_celery__asks():
 def test__ordinary_units__unaffected():
     result = convert_measurement({"amount": "1", "from_unit": "kg", "to_unit": "g"})
     assert result[0]["result"] == 1000
+
+
+def test__small_answer__isnt_rounded_to_nothing():
+    result = convert_measurement({"amount": "1", "from_unit": "mg", "to_unit": "kg"})
+    assert result[0]["result"] == 0.000001

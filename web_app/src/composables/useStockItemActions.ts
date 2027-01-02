@@ -12,6 +12,7 @@ import { useShoppingListStore } from 'src/stores/shoppingListStore';
 import { useStockItemStore } from 'src/stores/stockItemStore';
 import { useRouter } from 'vue-router';
 import { formatDate } from 'src/composables/useDateFormat';
+import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
 import { useConfirm } from 'src/composables/useConfirm';
 
 const shoppingListApi = new ShoppingListApiService();
@@ -133,7 +134,7 @@ export function useStockItemActions() {
             }
             return null;
         } catch (e) {
-            err('Could not add to list.', String(e));
+            if (!isAlreadyNotified(e)) err('Could not add to list.', toastCaption(e));
             return null;
         }
     }
@@ -146,7 +147,7 @@ export function useStockItemActions() {
             const expiry = await stockItemStore.pushExpiryAsync(stockItemId, days);
             notifyOk(`Expiry pushed to ${formatDate(expiry)}.`);
         } catch (err) {
-            notifyErr('Could not update expiry.', String(err));
+            if (!isAlreadyNotified(err)) notifyErr('Could not update expiry.', toastCaption(err));
         }
     }
 

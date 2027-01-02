@@ -90,7 +90,11 @@ function probePiperConfigured(): Promise<boolean> {
     piperConfiguredProbe ??= ttsProbe
         .getVoicesAsync()
         .then((r) => r.configured === true)
-        .catch(() => false);
+        .catch(() => {
+            // Not known yet, rather than not configured: the next use asks again.
+            piperConfiguredProbe = null;
+            return false;
+        });
     return piperConfiguredProbe;
 }
 

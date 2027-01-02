@@ -33,6 +33,8 @@ from dora_api.domain.entities.shopping_list import ShoppingList, ShoppingListLin
 from dora_api.domain.entities.stock_item import StockItem
 from dora_api.domain.stock_status import (is_low_stock, is_out_of_stock,
                                           needs_restock)
+from dora_api.features.app_settings.clock import household_today
+from dora_api.features.meal_plans.get_meal_plan_ingredients import entries_to_shop_for
 from dora_api.features.routers import SHOPPING_LIST_ROUTER
 from dora_api.features.shopping_lists._frequently_added import (
     DEFAULT_FREQUENTLY_ADDED_LIMIT, rank_frequently_added_ids)
@@ -41,6 +43,7 @@ from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.utils import get_request_body
 from dora_api.features.shopping_lists._line_defaults import apply_line_defaults
 from dora_api.persistence.field import EntityField
+from dora_api.persistence.row_lock import serialise_on
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from dora_api.infrastructure.ports import Repository
 
@@ -133,6 +136,9 @@ class AutoGenerateHandler:
         # only affects the standalone create-new callers.
         target: Optional[ShoppingList] = None
         if request.merge_into_list_id is not None:
+            # Held from here so an add on another device can't slip a line in
+            # between the "already on it" read and the write.
+            serialise_on(self.repository, ShoppingList, request.merge_into_list_id)
             target = self.repository.get(ShoppingList).by_id(request.merge_into_list_id)
             if target is None or target.is_done:
                 return AutoGenerateResponse(list_not_found=True)
@@ -334,15 +340,27 @@ class AutoGenerateHandler:
         week_start: date,
         unlinked_skipped: List[_UnlinkedSkip],
     ) -> None:
-        """The recipes planned in the 7 days from `week_start`, minus meals
-        already cooked (they drew from the pool, not the upcoming shop)."""
+        """The recipes planned in the 7 days from `week_start` that still need
+        shopping for."""
         week_end = week_start + timedelta(days=6)
         entries: List[MealPlanEntry] = self.repository.get(MealPlanEntry).all(
             EntityField(MealPlanEntry, MealPlanEntry.Fields.SCHEDULED_FOR).gte(week_start)
             & EntityField(MealPlanEntry, MealPlanEntry.Fields.SCHEDULED_FOR).lte(week_end)
-            & EntityField(MealPlanEntry, MealPlanEntry.Fields.CONSUMED_AT).is_null()
         )
-        self._collect_recipes(candidates, [e._recipe_id for e in entries], unlinked_skipped)
+        # The one cook for a batch can fall before this week, so its other days
+        # are read too.
+        batch_ids = {e.cook_batch_id for e in entries if e.cook_batch_id is not None}
+        batch_entries: List[MealPlanEntry] = self.repository.get(MealPlanEntry).all(
+            EntityField(MealPlanEntry, MealPlanEntry.Fields.COOK_BATCH_ID).in_(list(batch_ids))
+        ) if batch_ids else []
+        in_week = {e.id for e in entries}
+        to_shop_for = entries_to_shop_for(
+            list({e.id: e for e in [*entries, *batch_entries]}.values()),
+            household_today(self.repository),
+        )
+        self._collect_recipes(
+            candidates, [e._recipe_id for e in to_shop_for if e.id in in_week], unlinked_skipped,
+        )
 
     def _collect_frequently_added(
         self,

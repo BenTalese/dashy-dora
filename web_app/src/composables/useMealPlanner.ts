@@ -312,6 +312,7 @@ export function useMealPlanner() {
     // whole planner). Returns whether the write succeeded so callers can gate
     // their success toast.
     function notifyPlanError(err: unknown) {
+        if (isAlreadyNotified(err)) return;
         $q.notify({
             type: 'negative',
             message: 'Could not update the plan.',
@@ -1031,7 +1032,18 @@ export function useMealPlanner() {
         if (ok) await doClearWeek(plan.meal_plan_id);
     }
     async function doClearWeek(planId: string) {
-        await mealPlanStore.deleteMealPlanAsync(planId);
+        try {
+            await mealPlanStore.deleteMealPlanAsync(planId);
+        } catch (err) {
+            if (!isAlreadyNotified(err)) {
+                $q.notify({
+                    type: 'negative',
+                    message: 'Could not clear the week.',
+                    caption: toastCaption(err),
+                });
+            }
+            return;
+        }
         await loadIngredients();
     }
 
@@ -1077,7 +1089,7 @@ export function useMealPlanner() {
         });
     }
 
-    async function applyTemplate(templateId: string) {
+    async function applyTemplate(templateId: string): Promise<boolean> {
         try {
             const result = await mealPlanTemplateStore.applyAsync({
                 template_id: templateId,
@@ -1086,13 +1098,14 @@ export function useMealPlanner() {
             await refreshAfterMutation();
             if (result.added_count === 0) {
                 $q.notify({ type: 'info', message: 'Nothing added. Those days are in the past.' });
-                return;
+                return true;
             }
             let message = `Added ${result.added_count} meal${result.added_count === 1 ? '' : 's'}.`;
             if (result.skipped_past_count) {
                 message += ` ${result.skipped_past_count} past day${result.skipped_past_count === 1 ? '' : 's'} skipped.`;
             }
             $q.notify({ type: 'positive', message });
+            return true;
         } catch (err) {
             if (!isAlreadyNotified(err)) {
                 $q.notify({
@@ -1101,6 +1114,7 @@ export function useMealPlanner() {
                     caption: toastCaption(err),
                 });
             }
+            return false;
         }
     }
 
@@ -1110,11 +1124,22 @@ export function useMealPlanner() {
         ...sets.value.map((s) => ({ label: `Set · ${s.name}`, value: `s:${s.meal_plan_template_set_id}` })),
     ]);
 
+    /** False when the library couldn't be loaded. */
     async function loadRecurringSources(): Promise<boolean> {
-        await Promise.all([mealPlanTemplateStore.getTemplatesAsync(), mealPlanTemplateSetStore.getSetsAsync()]);
+        try {
+            await Promise.all([mealPlanTemplateStore.getTemplatesAsync(), mealPlanTemplateSetStore.getSetsAsync()]);
+        } catch (err) {
+            if (!isAlreadyNotified(err)) {
+                $q.notify({
+                    type: 'negative',
+                    message: 'Could not load your templates.',
+                    caption: toastCaption(err),
+                });
+            }
+            return false;
+        }
         if (recurringSourceOptions.value.length === 0) {
             $q.notify({ type: 'info', message: 'Save a template first.' });
-            return false;
         }
         return true;
     }
@@ -1157,14 +1182,14 @@ export function useMealPlanner() {
     // client-side slot spread defaulted everything to the vocab's first slot
     // (the FU-596 "everything in Breakfast" bug). Placement is no longer
     // computed here; we just persist what the review step committed.
-    async function builderBuildPlan(newCmds: MealPlanEntryCommand[]) {
+    async function builderBuildPlan(newCmds: MealPlanEntryCommand[]): Promise<boolean> {
         const upcoming = newCmds.filter((c) => !isPastDay(c.scheduled_for));
         if (upcoming.length === 0) {
             $q.notify({
                 type: 'warning', 
                 message: 'No upcoming meals to add.',
             });
-            throw new Error('no upcoming entries');
+            return false;
         }
         if (!focusedPlan.value) {
             try {
@@ -1172,17 +1197,16 @@ export function useMealPlanner() {
                 await refreshAfterMutation();
             } catch (err) {
                 notifyPlanError(err);
-                throw err; // let the builder stay on its Build step, not advance to Done
+                return false;
             }
-        } else {
-            const ok = await persistEntries(
-                focusedPlan.value.meal_plan_id,
-                [...planEntryCommands(focusedPlan.value), ...upcoming],
-            );
-            if (!ok) throw new Error('meal-plan build failed'); // toast already shown by persistEntries
+            return true;
         }
         // §9-B — build is decoupled from generate-list. The builder UI exposes
         // an explicit "Generate shopping list" button on its done step.
+        return await persistEntries(
+            focusedPlan.value.meal_plan_id,
+            [...planEntryCommands(focusedPlan.value), ...upcoming],
+        );
     }
     // ── Duplicate this week to the next one ────────────────────────────────
     // Owner call (2026-08-07): **replace** semantics — next week's forward
@@ -1265,8 +1289,6 @@ export function useMealPlanner() {
                 mealPlanStore.getMealPlansAsync(),
                 mealPlanStore.getTodayAsync(),
                 mealSlotStore.ensureLoadedAsync(),
-                mealPlanTemplateStore.getTemplatesAsync(),
-                mealPlanTemplateSetStore.getSetsAsync(),
                 recipeStore.ensureLoadedAsync(),
                 stockItemStore.ensureLoadedAsync(),
                 stockLevelStore.ensureLoadedAsync(),

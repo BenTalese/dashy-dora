@@ -3,7 +3,7 @@
   GET  /api/stocktake/queue?limit=50          — items needing a check
   POST /api/stock-items/<id>/check            — bump last_checked_at only
   POST /api/stock-items/<id>/snooze           — Push 3 days
-  POST /api/stocktake/bulk-check              — body {ids}
+  POST /api/stocktake/bulk-check              — body {items}, agree with Review rows
 
 (`POST /shopping-lists/<id>/review/complete` was deleted in finalisation
 05-R7: the shopping-list review mode it served was retired in UX-v2, the SPA
@@ -51,9 +51,10 @@ knows nothing about and for users who have inference switched off.
 """
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import List
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from flask import request
 from pydantic import BaseModel, ConfigDict, Field
@@ -65,13 +66,19 @@ from dora_api.domain.entities.shopping_list import (
     SHOPPING_LIST_STATUS_DONE,
 )
 from dora_api.domain.entities.stock_item import StockItem
+from dora_api.domain.entities.stock_level import StockLevel
 from dora_api.domain.stock_status import LOW_STOCK_SEQUENCE, OUT_OF_STOCK_SEQUENCE
 from dora_api.features.app_settings.access import get_or_create_app_setting
+from dora_api.features.app_settings.clock import household_timezone
+from dora_api.features.app_settings.household_date import household_date
 from dora_api.features.routers import STOCK_ITEM_ROUTER, STOCKTAKE_ROUTER
 from dora_api.features.stock_items.inference_overlay import (SURFACE_STOCK,
                                                              surface_enabled)
 from dora_api.features.stock_items.pantry_belief import (PantryBelief,
                                                          gather_beliefs_for_items)
+from dora_api.features.stock_items.update_stock_item import (
+    UpdateStockItemHandler, UpdateStockItemRequest)
+from dora_api.features.stocktake.agree import agreed_level_id
 from dora_api.features.stocktake.queue_ranking import QueueRank, rank_queue
 from dora_api.features.stocktake.cadence import (AUTO_HISTORY_WINDOW_DAYS,
                                                  LOW_OUT_BUMP_WINDOW_DAYS,
@@ -80,6 +87,7 @@ from dora_api.features.stocktake.cadence import (AUTO_HISTORY_WINDOW_DAYS,
 from dora_api.infrastructure.api_response import bad_request, not_found, ok
 from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.utils import get_request_body
+from dora_api.persistence.field import EntityField
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from dora_api.infrastructure.session_user import current_user
 
@@ -162,7 +170,7 @@ def _overdue_baseline(item: StockItem) -> datetime | None:
 
 
 def _compute_overdue_days(
-    item: StockItem, band_days: int, now: datetime,
+    item: StockItem, band_days: int, today: date, tz: ZoneInfo,
 ) -> int:
     """Days past the resolved band since the overdue baseline. 0 if
     the item is not yet due; `_overdue_baseline` returning None (a
@@ -171,7 +179,7 @@ def _compute_overdue_days(
     baseline = _overdue_baseline(item)
     if baseline is None:
         return 0
-    elapsed = (now.date() - baseline.date()).days
+    elapsed = (today - household_date(baseline, tz)).days
     return max(0, elapsed - band_days)
 
 
@@ -379,6 +387,8 @@ def resolve_overdue_map(
         getattr(app_setting, "stocktake_auto_tuning_enabled", True)
     )
     signals = _gather_engagement_signals([item.id for item in items], now_)
+    tz = household_timezone(repo)
+    today = household_date(now_, tz)
     result: dict[UUID, OverdueInfo] = {}
     for item in items:
         if not item.stocktake_alerts_are_enabled:
@@ -405,7 +415,7 @@ def resolve_overdue_map(
             history=history,
             now=now_,
         )
-        days = _compute_overdue_days(item, band.days, now_)
+        days = _compute_overdue_days(item, band.days, today, tz)
         if days <= 0:
             continue
         result[item.id] = OverdueInfo(band=band, days=days)
@@ -561,26 +571,72 @@ def snooze_stock_item(stock_item_id: UUID):
 
 # ── /bulk-check ────────────────────────────────────────────────────────
 
+class AgreedItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stock_item_id: UUID
+    # The row's `agreed_level_id`, as the person saw it.
+    stock_level_id: UUID | None
+
+
 class BulkCheckRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    ids: list[UUID] = Field(min_length=1, max_length=500)
+    items: list[AgreedItem] = Field(min_length=1, max_length=500)
 
 
 @STOCKTAKE_ROUTER.route("/bulk-check", methods=["POST"])
 @has_request_body(BulkCheckRequest)
 def bulk_check():
+    """Agree with a set of Review rows. Where Dora believes a different level
+    from the recorded one, agreeing sets it, through the normal level change.
+
+    An item whose agreed level has moved since the page loaded (someone bought
+    it, cooked with it or set its level) is left alone and returned in
+    `stale_ids`. Ids that no longer exist are ignored."""
     body: BulkCheckRequest = get_request_body()
     repo = SqlAlchemyRepository()
-    table = db.metadata.tables["StockItem"]
-    now = datetime.now(UTC)
-    # Bulk-check also clears any active snoozes, mirroring the
-    # single-item /check path — a Check is stronger than a Push.
-    # R-005 carve-out: a set-based UPDATE of two stamp columns that carry no
-    # rule (no level change, no event), committed through the repository.
-    result = repo.session.execute(
-        table.update()
-        .where(table.c.id.in_(body.ids))
-        .values(last_checked_at=now, snoozed_until=None)
+    seen_level_by_item = {a.stock_item_id: a.stock_level_id for a in body.items}
+    items: list[StockItem] = (
+        repo.get(StockItem)
+        .include(StockItem.Fields.STOCK_LEVEL)
+        .all(EntityField(StockItem, StockItem.Fields.ID).in_(list(seen_level_by_item)))
     )
+    beliefs: dict[UUID, PantryBelief] = {}
+    if surface_enabled(current_user(repo), SURFACE_STOCK):
+        beliefs = gather_beliefs_for_items(repo, items)
+    levels: list[StockLevel] = repo.get(StockLevel).all()
+
+    level_change = UpdateStockItemHandler(repo)
+    now = datetime.now(UTC)
+    checked = 0
+    changed_ids: list[UUID] = []
+    stale_ids: list[UUID] = []
+    auto_added_ids: list[UUID] = []
+    auto_added_to_list_id: UUID | None = None
+    for item in items:
+        level_id = seen_level_by_item[item.id]
+        if level_id != agreed_level_id(item, beliefs.get(item.id), levels):
+            stale_ids.append(item.id)
+            continue
+        # A Check is stronger than a Push, as in the single-item /check.
+        item.snoozed_until = None
+        if level_id == item._stock_level_id:
+            item.last_checked_at = now
+            checked += 1
+            continue
+        result = level_change.handle(
+            UpdateStockItemRequest(stock_level_id=level_id), item.id, commit=False,
+        )
+        changed_ids.append(item.id)
+        if result.auto_added_to_list_id is not None:
+            auto_added_ids.append(item.id)
+            auto_added_to_list_id = result.auto_added_to_list_id
     repo.save_changes()
-    return ok({"checked": int(result.rowcount or 0)})
+    return ok({
+        "checked": checked,
+        "changed_ids": changed_ids,
+        "stale_ids": stale_ids,
+        "auto_added": (
+            {"shopping_list_id": auto_added_to_list_id, "stock_item_ids": auto_added_ids}
+            if auto_added_to_list_id is not None else None
+        ),
+    })

@@ -144,20 +144,6 @@ describe('stockItemStore — createStockItemAsync', () => {
         expect(store.stockItems.map((si) => si.name)).toEqual(['Apple', 'banana', 'Cherry']);
         expect(m.getAsync).not.toHaveBeenCalled();
     });
-
-    it('falls back to a getAsync round-trip when the API returns a bare id', async () => {
-        const store = await seedStore([]);
-        m.createAsync.mockResolvedValueOnce({ id: 'SI-9' });
-        m.getAsync.mockResolvedValueOnce(item('SI-9', 'Zucchini'));
-
-        const created = await store.createStockItemAsync({
-            name: 'Zucchini', stock_level_id: 'LVL-good', stock_location_id: null,
-        });
-
-        expect(m.getAsync).toHaveBeenCalledWith('SI-9');
-        expect(created.name).toBe('Zucchini');
-        expect(store.stockItems).toHaveLength(1);
-    });
 });
 
 describe('stockItemStore — updateStockLevelAsync (optimistic + rollback)', () => {
@@ -309,5 +295,51 @@ describe('stockItemStore — updateStockItemAsync (general PATCH)', () => {
             expiry_date: '2026-08-01',
         });
         expect(m.getAsync).toHaveBeenCalledWith('SI-1');
+    });
+});
+
+describe('stockItemStore: late answers and failed re-reads', () => {
+    it('asks again when a write overtakes a list load, instead of undoing it', async () => {
+        const store = await seedStore([item('SI-1', 'Milk', 'LVL-low')]);
+        const older = deferred<StockItem[]>();
+        m.getAllPagesAsync.mockReturnValueOnce(older.promise);
+        const refresh = store.getStockItemsAsync();
+        m.getAsync.mockResolvedValueOnce(item('SI-1', 'Milk', 'LVL-good'));
+        await store.updateStockLevelAsync({ stock_item_id: 'SI-1', stock_level_id: 'LVL-good' });
+
+        m.getAllPagesAsync.mockResolvedValueOnce([item('SI-1', 'Milk', 'LVL-good')]);
+        older.resolve([item('SI-1', 'Milk', 'LVL-low')]);
+        await refresh;
+
+        expect(levelOf(store, 'SI-1')).toBe('LVL-good');
+    });
+
+    it('keeps the newer level when two changes to one row overlap', async () => {
+        const store = await seedStore([item('SI-1', 'Milk', 'LVL-good')]);
+        const first = deferred<Record<string, never>>();
+        const second = deferred<Record<string, never>>();
+        m.updateAsync.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+        m.getAsync.mockResolvedValue(item('SI-1', 'Milk', 'LVL-low'));
+
+        const low = store.updateStockLevelAsync({ stock_item_id: 'SI-1', stock_level_id: 'LVL-low' });
+        const out = store.updateStockLevelAsync({ stock_item_id: 'SI-1', stock_level_id: 'LVL-out' });
+        first.resolve({});
+        await low;
+        expect(levelOf(store, 'SI-1')).toBe('LVL-out');
+
+        second.reject(new Error('offline'));
+        await expect(out).rejects.toThrow('offline');
+        expect(levelOf(store, 'SI-1')).toBe('LVL-low');
+    });
+
+    it('does not report a saved change as failed when the re-read fails', async () => {
+        const store = await seedStore([item('SI-1', 'Milk', 'LVL-low')]);
+        m.getAsync.mockRejectedValue(new Error('network'));
+
+        await store.updateStockLevelAsync({ stock_item_id: 'SI-1', stock_level_id: 'LVL-good' });
+        await store.updateStockItemAsync({ stock_item_id: 'SI-1', expiry_date: null });
+
+        expect(levelOf(store, 'SI-1')).toBe('LVL-good');
+        expect(store.stockItems[0]?.expiry_date).toBeNull();
     });
 });

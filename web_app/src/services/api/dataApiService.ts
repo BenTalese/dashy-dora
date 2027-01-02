@@ -13,7 +13,7 @@ import type { Page } from './queryStringBuilder';
 export interface BackupSection {
     key: string;
     label: string;
-    /** Display grouping — "Core data" / "Optional". */
+    /** Display grouping, e.g. "Pantry" or "Optional". */
     category: string;
     /** Ticked by default in the create dialog. */
     default_on: boolean;

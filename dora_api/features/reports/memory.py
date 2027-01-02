@@ -15,6 +15,8 @@ from sqlalchemy import func, select
 from dora_api.domain.entities.cook_event import CookEvent
 from dora_api.domain.entities.recipe import Recipe
 from dora_api.domain.entities.stock_item import StockItem
+from dora_api.features.app_settings.clock import household_timezone, household_today
+from dora_api.features.app_settings.household_date import household_date
 from dora_api.features.shopping_lists._line_price import spend_lines
 from dora_api.features.routers import REPORTS_ROUTER
 from dora_api.infrastructure.api_response import ok
@@ -163,27 +165,21 @@ class MealsCookedHandler:
 
         # Timeline — bucket by the shared bucket_size_days helper so
         # 30d/90d get daily, 1y weekly, 2y+/all monthly. Deterministic
-        # bucket edges relative to *now* (not the event stream) keep the
+        # bucket edges relative to *today* (not the event stream) keep the
         # chart's x-axis stable across refreshes.
         bucket_days = bucket_size_days(since)
-        now = datetime.now(timezone.utc)
-        # Strip tz for arithmetic against timestamps that may be tz-naive
-        # (SQLite doesn't preserve tz; the mapper stores naive UTC).
-        now_naive = now.replace(tzinfo=None)
+        today = household_today(self.repository)
+        tz = household_timezone(self.repository)
 
         def _bucket_start(index: int) -> str:
-            return (
-                now_naive - timedelta(days=(index + 1) * bucket_days - 1)
-            ).date().isoformat()
+            return (today - timedelta(days=(index + 1) * bucket_days - 1)).isoformat()
 
         buckets: dict[str, dict[str, int]] = {}
         highest_index = 0
         for row in rows:
-            ts = row.occurred_at
-            if ts is None:
+            if row.occurred_at is None:
                 continue
-            ts_naive = ts.replace(tzinfo=None) if ts.tzinfo else ts
-            delta_days = (now_naive - ts_naive).days
+            delta_days = (today - household_date(row.occurred_at, tz)).days
             bucket_index = delta_days // bucket_days
             highest_index = max(highest_index, bucket_index)
             key = _bucket_start(bucket_index)
@@ -204,8 +200,7 @@ class MealsCookedHandler:
         # time" has no start date to span, so it runs back to the oldest cook.
         last_index = highest_index
         if since is not None:
-            since_naive = since.replace(tzinfo=None) if since.tzinfo else since
-            span_days = max(0, (now_naive - since_naive).days)
+            span_days = max(0, (today - household_date(since, tz)).days)
             last_index = max(highest_index, span_days // bucket_days)
         for index in range(last_index + 1):
             buckets.setdefault(_bucket_start(index), {"cook_count": 0, "meals_total": 0})

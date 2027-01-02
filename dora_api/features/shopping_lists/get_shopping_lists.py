@@ -9,7 +9,7 @@ lives on GET /api/shopping-lists/<id>.
 """
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, tzinfo
 from typing import List
 from uuid import UUID
 
@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 
 from dora_api.domain.entities.shopping_list import (ShoppingList,
                                                     ShoppingListLine)
+from dora_api.features.app_settings.clock import household_timezone
 from dora_api.features.routers import SHOPPING_LIST_ROUTER
 from dora_api.infrastructure.api_response import ok
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
@@ -58,6 +59,7 @@ class GetShoppingListsHandler:
         session = self.repository.session
         lists: List[ShoppingList] = self.repository.get(ShoppingList).all()
         label = list_labeller(self.repository)
+        tz = household_timezone(self.repository)
 
         counts: dict[UUID, tuple[int, int]] = {}
         # `(shopping_list_id, ticked) -> count` rolled up in one query.
@@ -80,7 +82,7 @@ class GetShoppingListsHandler:
                 ticked += count
             counts[list_id] = (total, ticked)
 
-        next_up_id = _next_up_list_id(lists)
+        next_up_id = _next_up_list_id(lists, tz)
         out: List[ShoppingListSummaryDto] = []
         for lst in lists:
             total, ticked = counts.get(lst.id, (0, 0))
@@ -92,7 +94,7 @@ class GetShoppingListsHandler:
                 created_at = lst.created_at,
                 completed_at = lst.completed_at,
                 planned_shop_date = lst.planned_shop_date,
-                effective_date = lst.effective_date,
+                effective_date = lst.effective_date(tz),
                 is_next_up = lst.id == next_up_id,
                 line_count = total,
                 ticked_count = ticked,
@@ -110,7 +112,7 @@ class GetShoppingListsHandler:
         return out
 
 
-def _next_up_list_id(lists: List[ShoppingList]) -> UUID | None:
+def _next_up_list_id(lists: List[ShoppingList], tz: tzinfo) -> UUID | None:
     """The list the UI should land on / flag as "next up" (UX-v2 §3.3):
     1. the active list whose effective date comes first on/after the most
        recent completed list ("first date-wise after the last completed");
@@ -122,20 +124,20 @@ def _next_up_list_id(lists: List[ShoppingList]) -> UUID | None:
         return None
 
     def time_key(lst: ShoppingList):
-        return (lst.effective_date, lst.created_at)
+        return (lst.effective_date(tz), lst.created_at)
 
     pending = [l for l in lists if not l.is_done]
     done = [l for l in lists if l.is_done]
     if pending:
         if done:
             last_completed = max(
-                (d.completed_at for d in done if d.completed_at),
+                (d.completed_day(tz) for d in done if d.completed_at),
                 default=None,
             )
             if last_completed is not None:
                 after = [
                     l for l in pending
-                    if l.effective_date >= last_completed.date()
+                    if l.effective_date(tz) >= last_completed
                 ]
                 if after:
                     return min(after, key=time_key).id

@@ -28,6 +28,16 @@ SCOPE_LIST = "list"
 SCOPE_SYSTEM = "system"
 SCOPE_PRODUCT = "product"
 
+# The ledger also records that a digest went out. These rows belong to the job
+# that wrote them: no live alert ever has their key, so the alerts push job
+# must not read one as an alert that has cleared.
+DAILY_BRIEF_KEY_PREFIX = "meal:daily_brief:"
+DEALS_EMAIL_KEY_PREFIX = "deals:weekly_email:"
+
+
+def is_digest_key(key: str) -> bool:
+    return key.startswith((DAILY_BRIEF_KEY_PREFIX, DEALS_EMAIL_KEY_PREFIX))
+
 
 def stock_alert_key(stock_item_id: UUID, discriminator: str) -> str:
     return f"{SCOPE_STOCK}:{stock_item_id}:{discriminator}"

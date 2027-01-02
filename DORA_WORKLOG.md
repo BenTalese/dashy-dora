@@ -41,6 +41,89 @@ next.
 
 ---
 
+## 2027-01-02 (last): **Clearing or deleting a list leaves stock levels alone (uncommitted)**
+
+**Owner:** on my change that made deleting a list undo its restocks: "no i think stock levels in both situations should
+remain untouched".
+
+- Deleting is back to how it was, and clearing no longer undoes restocks either (it had since UX v5). Unticking or removing
+  a single item still puts the old level back.
+
+**Checked:** full backend suite on SQLite, 3,198 passed.
+
+**Next up:** unchanged from the entry below.
+
+---
+
+## 2027-01-02 (later): **Everything the code review found is fixed, except one download (uncommitted)**
+
+**Owner:** "fix all issues", after the review below.
+
+- FU-1018 to FU-1037 and FU-1015 are resolved; each has a state note. Nine fixers worked by area on one tree. I did the
+  groundwork (migration `c4a8f2d6b1e3`, start-up safety, shared helpers) and read the main changes.
+- **Left open:** FU-1038 Piper checksum (needs the owner's OK to download three archives), FU-1039 Altair's old import
+  links, FU-1040 settings on restore (owner's call), FU-1041 planner counting, FU-1042 small assistant gaps.
+- **Calls I made that the owner may want to reverse:** deleting an active list undoes its restocks (reversed, see above); wrong passwords bring a
+  growing wait; a second plan for a week merges into the first; AI replies are spoken when voice is on.
+- **Found while walking the app, and fixed:** sharing a recipe opened the cookbook without the import (Quasar closes an open
+  dialog on any route change), and dialogs with a fixed minimum width ran off a phone screen (`BaseDialog`).
+- **Quasar 2.18 to 2.32:** 48 screenshots compared before and after; only screens whose data had changed differ. It now
+  makes a clickable `q-item` a button, which hides controls inside it from screen readers, so those rows are `listitem`.
+
+**Checked:** backend 3,198 passed on SQLite and 3,199 on throwaway Postgres databases, since dropped. Web: 1,021 unit tests, type check, lint, production build and the
+9-test browser smoke. Driven on the scratch pair: stocktake agree, favourite with unsaved edits, two-window recipe
+conflict, failed stock load, sharing, backup and restore report, sign-out.
+**Not run:** Docker, the installers, a phone, real push or email. `pip-audit` isn't installed.
+
+**Standards:** new R-108 and ADR-107 (every table is in the backup or on the written exclusion list).
+
+**Next up:** the owner reviews and commits. Then the Docker lines in `DORA_VERIFY.md`, deploy, and FU-1039 on Altair.
+
+---
+
+## 2027-01-02 (evening): **Korean fried chicken recipe added on Altair (data only, no code)**
+
+**Owner:** "give me the ultimate korean fried chicken recipe using 1kg of chicken wing nibbles, including some flavour options.
+put it into altair's dora instance for me."
+
+- Added "Ultimate Korean Fried Chicken" (`ef4abeb0-7e00-483c-95ac-80ae564f4a8f`) to the AI collection: 37 ingredient lines, all
+  linked to existing stock items, and 12 structured steps. No stock items, tools or cuisines were created.
+- Yangnyeom is the default flavour. Soy garlic, honey butter and snow cheese are optional lines, so they stay out of nutrition
+  and cookability. The frying oil is left out of nutrition.
+- Run through Dora's own `CreateRecipeHandler` inside the container, so there is no audit event for it.
+
+**Checked:** read back through the recipe page's own query. Not looked at in the browser.
+
+**Next up:** nothing from this.
+
+---
+
+## 2027-01-02 (later still): **Full code review of the app (no code changed)**
+
+**Owner:** asked for "a full code review of the app", run in its own session.
+
+- Report: `docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md`. 7 HIGH, 59 MED, 17 LOW. Logged as FU-1018 to FU-1037,
+  grouped by what would be fixed together.
+- Nine reviewers, one area each. Every HIGH and about two thirds of the MED findings were then checked against the code again.
+- **Worst:** backups miss 32 of 63 tables, and restoring one often fails (FU-1018). Altair's food links from earlier today
+  trigger it, so copy the SQLite file until it's fixed.
+- **Also:** import links "butter" to Peanut butter (FU-1019); a nutrition re-download unlinks the pantry (FU-1020).
+- **New about Postgres:** the suite passes on it, but the migration chain fails on an empty one (FU-1023). The 2026-10-30
+  audit had checked emitted SQL, not a real server.
+- **Incident:** a reviewer's script ran the test start-up against the local `dora` Postgres. `drop_all()` failed and rolled
+  back; 52 tables and their rows were there afterwards, with no earlier snapshot to compare. Hazard logged in FU-1024.
+
+**Checked:** backend suite on SQLite (2,894 passed, 1 flaky failure that passed on rerun) and on throwaway Postgres databases,
+since dropped (2,895 passed, 1 failure from my setup). Web unit tests, type-check and lint pass. Not run: Docker, the
+installers, a browser, a phone.
+
+**Standards:** no code changed, so nothing to gate. One rule suggested for when FU-1018 is fixed: every mapped table is a
+backup section or on a written exclusion list, held by a test.
+
+**Next up:** FU-1018, then FU-1019 and FU-1020. FU-1021, FU-1026 and the first half of FU-1022 are small. Nothing committed.
+
+---
+
 ## 2027-01-02 (latest): **Nutrition label fixed; ingredients can be left out of nutrition (unreleased)**
 
 **Owner:** "whats up with the nutrition calc? seems wrong?" on Auntie Liz's Soft Biscotti, and "might need the ability to mark

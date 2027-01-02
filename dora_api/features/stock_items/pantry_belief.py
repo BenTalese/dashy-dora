@@ -305,11 +305,6 @@ def _household_date(value: datetime | date | None, tz: ZoneInfo) -> date | None:
     return value
 
 
-def gather_belief_inputs(repository: SqlAlchemyRepository, item: StockItem) -> BeliefInputs:
-    """Gather inputs for a single item (detail-page path)."""
-    return gather_belief_inputs_for_items(repository, [item])[item.id]
-
-
 def gather_beliefs_for_items(
     repository: SqlAlchemyRepository, items: list[StockItem],
 ) -> dict[UUID, PantryBelief]:

@@ -573,3 +573,66 @@ def test__unknown_entry_id_returns_404(api):
         json={"verb": "cooked"},
     )
     assert resp.status_code == 404, resp.text
+
+
+# ── A pool shorter than the plan ────────────────────────────────────────
+
+def _set_pool(recipe_id: str, meals: int) -> None:
+    with app.app_context(), db.engine.begin() as conn:
+        conn.execute(
+            text('UPDATE "Recipe" SET available_meals = :m WHERE id = :rid'),
+            {"m": meals, "rid": uuid_bind(recipe_id)},
+        )
+
+
+def _submit(entry_id: str, **body) -> int:
+    resp = requests.post(f"{MEAL_PLANS}/reconcile/{entry_id}", json=body)
+    assert resp.status_code == 200, resp.text
+    return resp.json()["new_pool"]
+
+
+def test__not_cooked_after_a_short_drain__gives_back_only_what_was_taken(api):
+    """The sweep wanted 4 and the pool held 1; "Didn't cook" used to add 4."""
+    _set_auto_drain(True)
+    recipe_id = _pick_recipe()["recipe_id"]
+    _set_pool(recipe_id, 1)
+    _, entry_id = _create_past_day_entry(recipe_id, days_ago=1, servings=4)
+    _trigger_sweep()
+    assert _get_pool(recipe_id) == 0
+
+    assert _submit(entry_id, verb="cooked_adjusted", actual_servings=2) == 0
+    assert _submit(entry_id, verb="not_cooked") == 1
+
+
+def test__short_pool__feeds_the_earlier_meal_and_each_answer_is_bounded(api):
+    _set_auto_drain(True)
+    recipe_id = _pick_recipe()["recipe_id"]
+    _set_pool(recipe_id, 3)
+    today = _household_today()
+    created = requests.post(MEAL_PLANS, json={"start_date": today.isoformat(), "entries": [
+        {"recipe_id": recipe_id, "scheduled_for": today.isoformat(), "servings": 2, "slot": slot}
+        for slot in ("Lunch", "Dinner")
+    ]})
+    assert created.status_code == 201, created.text
+    later, earlier = (e["meal_plan_entry_id"] for e in created.json()["entries"])
+    with app.app_context(), db.engine.begin() as conn:
+        for entry_id, days_ago in ((later, 1), (earlier, 2)):
+            conn.execute(
+                text('UPDATE "MealPlanEntry" SET scheduled_for = :past WHERE id = :eid'),
+                {"past": (today - timedelta(days=days_ago)).isoformat(), "eid": uuid_bind(entry_id)},
+            )
+    _trigger_sweep()
+
+    assert _submit(later, verb="not_cooked") == 1
+    assert _submit(earlier, verb="not_cooked") == 3
+
+
+def test__confirmed_by_hand_with_an_empty_pool__then_not_cooked__adds_nothing(api):
+    _set_auto_drain(False)
+    recipe_id = _pick_recipe()["recipe_id"]
+    _set_pool(recipe_id, 0)
+    _, entry_id = _create_past_day_entry(recipe_id, days_ago=1, servings=4)
+    _trigger_sweep()
+
+    assert _submit(entry_id, verb="cooked") == 0
+    assert _submit(entry_id, verb="not_cooked") == 0

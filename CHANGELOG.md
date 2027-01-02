@@ -36,7 +36,16 @@ bump means a schema or configuration change you need to act on when upgrading.
   matching settings.
 - **Scaled amounts in cook mode are easier to measure.** Grams and millilitres are whole numbers from 10 up ("208g", not
   "208⅓g"), and kilos and litres keep two decimals ("1.65kg", not "1⅔kg").
-- **Imported ingredients match the pantry on their name**, not on the whole line with its amount.
+- **Imported ingredients match the pantry on their name**, not on the whole line with its amount. Only a plain match is
+  linked; anything less certain is left for you.
+- **Clearing a shopping list leaves stock levels alone**, the same as deleting one. Unticking or removing a single item
+  still puts its old level back.
+- **Dora asks when two people edit one recipe.** The second to save chooses between the latest version and their own.
+- **Each week has one meal plan.** Starting a second one adds its meals to the first.
+- **Repeated wrong passwords make you wait**, a little longer each time.
+- **With voice on, AI mode replies are read aloud too**, as Basic replies already were.
+- **Clearing a stored password or key asks first.**
+- **Running the welcome tour again** on a household that's set up shows only the personal steps.
 
 ### Fixed
 
@@ -54,6 +63,44 @@ bump means a schema or configuration change you need to act on when upgrading.
 - **Voice downloads work again.** Six of Dora's eight voices, Amy included, had been replaced at the source and failed
   their check. Dora now asks for the exact versions it was tested with.
 - **An import with nothing to structure keeps its text** in Instructions, as the message always said it did.
+- **Backups hold everything.** Recipe sections, meal plan templates, price history and about 20 other tables were missing,
+  and restoring often failed. Anything that can't be linked on restore is listed. The USDA key is no longer in the file.
+- **Downloading a nutrition dataset again keeps your pantry's links.** It used to remove them all.
+- **Agreeing with Dora in a stocktake sets the level.** "That's right" kept the old one.
+- **The recipe page keeps your edits.** Favourite, cooked meals and linking a food no longer wipe them, text typed during a
+  save stays, section order saves, steps keep their ingredients, and ingredients keep their order.
+- **"Free from" checks every ingredient**, including those not linked to your pantry.
+- **Importing** reads "1.5 hours" and "1,000 g" correctly, says when a name is taken, and is quick on long pastes.
+- **Cook mode:** "1 hour 30 minutes" sets a 90 minute timer, "boil" no longer highlights Oil, half of ½ an onion is ¼, and
+  going back from Finish restarts the timer.
+- **Meal planner:** the week's ingredients skip meals already cooked, an empty servings box no longer removes the meal, a
+  failed save keeps your place, "Didn't cook" gives back only what was taken, and swaps don't suggest one recipe twice.
+- **Shopping lists:** two phones adding the same item make one line, Quick add uses the right list, finished totals stay
+  put, and one failed lookup no longer leaves the page loading.
+- **Prices:** products without a price no longer count as $0, another size is saved as its own product, deleting a product
+  keeps the pantry item's line and barcode, and "6 leaves" isn't priced as six bunches.
+- **Notifications and emails** are retried when sending fails and aren't sent twice. Deactivated users get none. A
+  dismissed price watch comes back at a new price. The desktop app now runs its scheduled jobs.
+- **Settings keep what you're typing** while an earlier change saves, and a saved change is no longer reported as failed.
+- **Slow or failed loading:** Stock shows that it's loading or offers Try again, and older answers can't undo newer changes.
+- **Asking Dora:** "what's in the fridge?" works in AI mode, counts are right past 25, meals land in the week you asked
+  for, "Which one?" can be answered, and she only says something was added when it was.
+- **The installed app's shortcuts and sharing to Dora** open the right page.
+- **Hands-free voice stays on through silence.**
+- **Dates follow your household's day** in reports, list names, stocktakes, alerts and backup names.
+- **Food search finds plain foods first**, and "strawberry" finds strawberries.
+- **Dialogs fit on a phone.** Some ran past the edge of the screen.
+- **Names that start with an accented capital can sign in**, and accents in a CSV saved by Excel import correctly.
+- **Bad filters, dates, numbers and blank names** get a clear message instead of a server error.
+- **A new install works on an empty Postgres**, and a failed SQLite upgrade leaves your data as it was, with a copy kept.
+- **Docker restarts Dora when the server stops responding**, and lets requests finish when you stop it. Pre-releases no
+  longer move `latest`.
+
+### Security
+
+- Changing your password cancels any reset link already sent.
+- Large requests are refused before sign-in is checked.
+- Updated Quasar, Vue, axios and others that had published advisories.
 
 ## [1.0.3] - 2026-11-16
 

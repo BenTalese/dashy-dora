@@ -337,7 +337,7 @@
     import { useAuthStore } from 'src/stores/authStore';
     import { usePasswordPolicy } from 'src/composables/usePasswordPolicy';
     import { computed, onMounted, reactive, ref } from 'vue';
-    import { describeApiError } from 'src/services/errorHandling/apiErrorHandler';
+    import { describeApiError, extractFieldErrors } from 'src/services/errorHandling/apiErrorHandler';
     import { useConfirm } from 'src/composables/useConfirm';
 
     const { longEnough: passwordLongEnough } = usePasswordPolicy();
@@ -423,7 +423,7 @@
         try {
             users.value = await api.getAllPagesAsync();
         } catch (err) {
-            loadError.value = `Could not load users: ${describeApiError(err)}`;
+            loadError.value = describeApiError(err) || "Couldn't load users.";
         } finally {
             loading.value = false;
         }
@@ -533,8 +533,10 @@
                 notifySuccess(`Password changed for "${user.username}".`);
             }
         } catch (err) {
-            passwordError.value = fieldError(err, 'password')
-                ?? 'Could not change the password.';
+            const { fieldErrors, generalError } = extractFieldErrors(err);
+            passwordError.value = fieldErrors.password
+                || generalError
+                || 'Could not change the password.';
         } finally {
             savingPassword.value = false;
         }
@@ -576,22 +578,15 @@
             }
             await loadUsers();
         } catch (err) {
-            // Server maps username-taken / email-taken to 400 with a friendly
-            // detail; validation problems (bad email, weak password) come back
-            // as 422 with a per-field errors map. Surface both inline.
-            const problem = problemOf(err);
-            if (problem?.errors) {
-                const next: Record<string, string> = {};
-                for (const [field, messages] of Object.entries(problem.errors)) {
-                    if (Array.isArray(messages) && messages.length > 0) {
-                        next[field] = messages[0]!;
-                    }
-                }
-                createFieldErrors.value = next;
-            } else if (problem?.detail?.toLowerCase().includes('username')) {
-                createFieldErrors.value = { username: problem.detail };
-            } else if (problem?.detail?.toLowerCase().includes('email')) {
-                createFieldErrors.value = { email: problem.detail };
+            // A taken username or email comes back as a sentence, a bad email
+            // or password keyed to its field. Show each on its own input.
+            const { fieldErrors, generalError } = extractFieldErrors(err);
+            if (Object.keys(fieldErrors).length > 0) {
+                createFieldErrors.value = fieldErrors;
+            } else if (generalError?.toLowerCase().startsWith('username')) {
+                createFieldErrors.value = { username: generalError };
+            } else if (generalError?.toLowerCase().startsWith('email')) {
+                createFieldErrors.value = { email: generalError };
             } else {
                 notifyError('Could not create user.', err);
             }
@@ -634,22 +629,6 @@
             notifyError('Could not copy.', err);
         }
     }
-
-    // ── Small local helpers ──────────────────────────────────────────
-    type Problem = { errors?: Record<string, string[]>; detail?: string };
-
-    function problemOf(err: unknown): Problem | undefined {
-        return (err as { response?: { data?: Problem } })?.response?.data;
-    }
-
-    /** First message the server attached to one field, if any. */
-    function fieldError(err: unknown, field: string): string | null {
-        const problem = problemOf(err);
-        const messages = problem?.errors?.[field];
-        if (Array.isArray(messages) && messages.length > 0) return messages[0]!;
-        return problem?.detail ?? null;
-    }
-
 
     onMounted(loadUsers);
 </script>

@@ -116,7 +116,8 @@
      *  the field showing it. */
     function commit(event: Event) {
         const input = event.target as HTMLInputElement;
-        const typed = Math.floor(Number(input.value));
+        // An emptied box reads as 0 through Number(), which is a real answer here.
+        const typed = input.value.trim() === '' ? NaN : Math.floor(Number(input.value));
         if (!Number.isFinite(typed)) {
             input.value = String(props.modelValue);
             return;

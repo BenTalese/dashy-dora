@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // Store-layer coverage — alertStore, the thin server-truth cache behind the
 // header bell badge, the alerts hub, and Dora's attention intent. The
 // behavioural contracts worth pinning:
@@ -123,7 +124,7 @@ describe('alertStore — refresh error handling', () => {
         await store.refreshAsync();
 
         expect(store.badgeCount).toBe(2); // stale-but-consistent beats blank
-        expect(store.loadError).toContain('offline');
+        expect(store.loadError).toBe('Something went wrong. Please try again.');
         expect(store.loading).toBe(false);
     });
 

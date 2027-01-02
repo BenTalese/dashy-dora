@@ -1,6 +1,7 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
 import { DEFAULT_SNOOZE_DAYS, type Alert, type Alerts } from 'src/models/alert';
 import AlertApiService from 'src/services/api/alertApiService';
+import { describeApiError } from 'src/services/errorHandling/apiErrorHandler';
 import { computed, readonly, ref } from 'vue';
 
 const api = new AlertApiService();
@@ -43,7 +44,7 @@ export const useAlertStore = defineStore('alert', () => {
             const result = await api.getAlertsAsync();
             if (requestId === latestRequestId) data.value = result;
         } catch (err) {
-            if (requestId === latestRequestId) loadError.value = String(err);
+            if (requestId === latestRequestId) loadError.value = describeApiError(err) || "Couldn't load your alerts.";
         } finally {
             if (requestId === latestRequestId) loading.value = false;
         }
@@ -74,6 +75,14 @@ export const useAlertStore = defineStore('alert', () => {
     const snoozedUntil = (alertId: string): string | null =>
         data.value.snoozed.find((a) => a.alert_id === alertId)?.snoozed_until ?? null;
 
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        latestRequestId += 1;
+        data.value = { ...EMPTY };
+        loading.value = false;
+        loadError.value = null;
+    };
+
     return {
         alerts,
         loading: readonly(loading),
@@ -88,6 +97,7 @@ export const useAlertStore = defineStore('alert', () => {
         dismissAlert,
         dismissAllAsync,
         snoozedUntil,
+        reset,
     };
 });
 

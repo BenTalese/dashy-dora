@@ -69,7 +69,7 @@ def create_tool():
 @has_request_body(VocabularyNameRequest)
 def update_tool(tool_id: UUID):
     _Request: VocabularyNameRequest = get_request_body()
-    _Response = _handler().rename(tool_id, _Request.name)
+    _Response = _handler().update(tool_id, _Request.name)
     if _Response.not_found:
         return not_found("Tool", tool_id)
     if _Response.duplicate:

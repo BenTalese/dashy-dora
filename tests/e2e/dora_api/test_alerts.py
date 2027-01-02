@@ -614,6 +614,43 @@ def test__alerts__price_watch_fires_at_or_below_the_threshold(api):
         requests.patch(APP_SETTINGS, json={"money_enabled": False})
 
 
+def test__alerts__DismissedPriceWatch__SpeaksUpAgainForALowerPrice(api):
+    """The offer row is updated in place, so a key built on its id silenced the
+    watch for good."""
+    from datetime import datetime, timedelta as td, timezone
+    from dora_api.app import app
+    from dora_api.domain.entities.product import Product
+    from dora_api.persistence.field import EntityField
+    from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
+
+    def _observe(price: float, days: int) -> None:
+        with app.app_context():
+            repo = SqlAlchemyRepository()
+            product = repo.get(Product).include(Product.Fields.CURRENT_OFFER).one(
+                EntityField(Product, "id").eq(uuid.UUID(pid)))
+            product.current_offer.price_now = price
+            product.current_offer.offered_on = datetime.now(timezone.utc) + td(days=days)
+            repo.save_changes()
+
+    requests.patch(APP_SETTINGS, json={"money_enabled": True})
+    try:
+        pid = next(
+            p["product_id"] for p in requests.get(f"{BASE}/products?limit=50").json()["items"]
+            if p.get("price_now")
+        )
+        requests.post(f"{BASE}/price-history/alerts", json={"product_id": pid, "threshold_price": 5})
+        _observe(4.0, 0)
+        key = _find_kind(_alerts(), "price_drop", target_id=pid)["alert_id"]
+        assert requests.post(f"{BASE}/alerts/{key}/dismiss").status_code == 204
+
+        _observe(4.0, 1)
+        assert _find_kind(_alerts(), "price_drop", target_id=pid) is None
+        _observe(3.0, 2)
+        assert _find_kind(_alerts(), "price_drop", target_id=pid)["amount"] == 3.0
+    finally:
+        requests.patch(APP_SETTINGS, json={"money_enabled": False})
+
+
 def test__alert_interactions__prune_drops_finished_episodes_only(api):
     """FU-916: a dismissal whose episode ended goes once it is older than the
     longest discard window; one whose alert is still raised stays."""

@@ -135,6 +135,14 @@
     .dora-dialog {
         border-radius: var(--radius-lg, 12px);
     }
+    /* Callers' inline min-widths are for larger screens; on a phone they would
+       push the card past the edge. */
+    @media (max-width: 599px) {
+        .dora-dialog {
+            min-width: 0 !important;
+            width: 100%;
+        }
+    }
     .dora-dialog__header {
         /* Slightly tighter than the body so the title sits close to its rule. */
         padding-bottom: var(--space-2, 8px);

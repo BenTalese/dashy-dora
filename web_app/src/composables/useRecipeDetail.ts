@@ -18,7 +18,7 @@
  * from `useRecipeEditor` (R-003), and every pantry fact is the server's
  * verdict on the saved recipe, read rather than recomputed.
  */
-import { computed, inject, onBeforeUnmount, provide, ref, type InjectionKey, type Ref } from 'vue';
+import { computed, inject, onBeforeUnmount, provide, ref, shallowRef, type InjectionKey, type Ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useQuasar } from 'quasar';
 
@@ -35,13 +35,16 @@ import {
 } from 'src/composables/useRecipeEditor';
 import RecipeApiService from 'src/services/api/recipeApiService';
 import StockItemApiService from 'src/services/api/stockItemApiService';
+import { createRowReads } from 'src/helpers/latestLoad';
 import { useRecipeStore } from 'src/stores/recipeStore';
 import { useStockItemStore } from 'src/stores/stockItemStore';
 import { useStockLevelStore } from 'src/stores/stockLevelStore';
 import type { Recipe } from 'src/models/recipe';
 import type { SubstituteOption } from 'src/components/recipes/recipeSubstituteTypes';
 
-export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
+/** `conflict`: refused because someone else changed the recipe. The edits stay
+ *  on screen until the person picks a side. */
+export type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
 
 export type RecipeLoadError = { heading: string; detail: string; retry: boolean };
 
@@ -61,6 +64,11 @@ function createRecipeDetail() {
 
     const recipe = ref<Recipe | null>(null);
     const form = useRecipeForm();
+    /** The copy the form was filled from: what an edit is compared with, and
+     *  whose revision a save names. `recipe` can be newer than this, because
+     *  `refreshPantryFacts` replaces it without touching the form. */
+    const formSource = shallowRef<Recipe | null>(null);
+    const recipeReads = createRowReads();
     const loading = ref(false);
     const loadError = ref<RecipeLoadError | null>(null);
     const newVersionLoading = ref(false);
@@ -95,6 +103,8 @@ function createRecipeDetail() {
     const saveState = ref<SaveState>('idle');
     const saveMessage = ref('');
     const dirty = ref(false);
+    /** Counts edits, so a save can tell that more arrived while it was away. */
+    let edits = 0;
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
     // ── Block edit modes (R-055 / ADR-051) ──────────────────────────────
@@ -124,8 +134,9 @@ function createRecipeDetail() {
     }
 
     /** Leaving any of the three edit modes commits, because the pencil reads
-     *  as "done" — see the Done label it wears while open. A failed save keeps
-     *  the block open so the error has something to point at. */
+     *  as "done": see the Done label it wears while open. Anything still
+     *  unsaved afterwards (a failed save, or typing that carried on during it)
+     *  keeps the block open. */
     async function toggleEditRegion(flag: Ref<boolean>): Promise<void> {
         if (!flag.value) {
             flag.value = true;
@@ -133,7 +144,7 @@ function createRecipeDetail() {
         }
         if (dirty.value) {
             await onSave();
-            if (saveState.value === 'error') return;
+            if (dirty.value) return;
         }
         flag.value = false;
     }
@@ -142,6 +153,7 @@ function createRecipeDetail() {
      *  save; it never saves. */
     function markDirty() {
         dirty.value = true;
+        edits += 1;
         // A previous failure is no longer describing the current form.
         if (saveState.value === 'error') saveState.value = 'idle';
     }
@@ -189,8 +201,12 @@ function createRecipeDetail() {
 
     const canSave = computed(() => dirty.value && saveState.value !== 'saving');
 
-    async function onSave() {
-        const src = recipe.value;
+    const onSave = () => save();
+    /** The person saw the conflict and chose their own version. */
+    const saveOverTheirs = () => save({ overwrite: true });
+
+    async function save({ overwrite = false } = {}) {
+        const src = formSource.value;
         if (!src || saveState.value === 'saving') return;
         if (saveBlockers.value.length > 0) {
             stepErrorsShown.value = emptySteps.value.length > 0;
@@ -206,24 +222,41 @@ function createRecipeDetail() {
                 image: imageDirty.value,
                 stepImages: stepImagesDirty.value,
             });
-            const didImageChange = imageDirty.value;
+            if (overwrite) delete command.expected_revision;
+            const editsSent = edits;
+            const imageSent = imageDirty.value ? { value: form.image } : null;
+            const stepImagesSent = stepImagesDirty.value ? { value: form.step_images } : null;
             await recipeStore.updateRecipeAsync(command);
-            // Safe to re-hydrate here in a way autosave never was: the user
-            // asked to commit, so nothing is mid-edit. This is what picks up
-            // the server-derived values the page reads (cost, cookability,
-            // per-ingredient expiry) rather than recomputing them.
-            await loadRecipe();
-            if (didImageChange) imageVersion.value++;
-            dirty.value = false;
+            if (src.recipe_id !== recipeId.value) return;
+            // Picks up the server-derived values the page reads (cost,
+            // cookability, per-ingredient expiry) rather than recomputing them.
+            const typedMore = () => edits !== editsSent;
+            await readBackSaved(src.recipe_id, typedMore);
+            if (src.recipe_id !== recipeId.value) return;
+            if (imageSent) imageVersion.value++;
+            if (typedMore()) {
+                // The form holds newer edits than the save did, so it stays as
+                // it is, and unsaved. Photos already sent aren't sent again.
+                if (imageSent && form.image === imageSent.value) imageDirty.value = false;
+                if (stepImagesSent && form.step_images === stepImagesSent.value) stepImagesDirty.value = false;
+                saveState.value = 'idle';
+                return;
+            }
             // A save is the end of an edit: every region goes back to
             // reading, whichever button asked for it (the Save button in the
             // action row, or one of the three pencils).
-            closeEditRegions();
+            clearEdits();
             saveState.value = 'saved';
             saveMessage.value = 'Saved';
             if (idleTimer) clearTimeout(idleTimer);
             idleTimer = setTimeout(() => { saveState.value = 'idle'; }, 1600);
         } catch (err) {
+            if (src.recipe_id !== recipeId.value) return;
+            if (err instanceof NormalisedApiError && err.status === 409) {
+                saveState.value = 'conflict';
+                saveMessage.value = 'Someone else changed this recipe while you were editing.';
+                return;
+            }
             // `toastCaption` already opens with "Couldn't save — …", so the
             // old prefix here produced the owner-reported *"Couldn't save.
             // Couldn't save — check the highlighted fields."* Its own copy is
@@ -233,19 +266,61 @@ function createRecipeDetail() {
         }
     }
 
+    function fillForm(source: Recipe) {
+        formSource.value = source;
+        hydrateRecipeForm(form, source);
+        imageDirty.value = false;
+        stepImagesDirty.value = false;
+    }
+
+    function clearEdits() {
+        dirty.value = false;
+        stepErrorsShown.value = false;
+        closeEditRegions();
+        saveState.value = 'idle';
+    }
+
+    /** Undo back to the newest copy the page has. No refetch. */
+    function discardEdits() {
+        if (!recipe.value) return;
+        fillForm(recipe.value);
+        clearEdits();
+    }
+
+    /** The person saw the conflict and chose the other version. */
+    async function loadLatest() {
+        clearEdits();
+        await loadRecipe();
+    }
+
+    /** Re-read a recipe that has just been saved. A failed read is silent: the
+     *  save stands, and the form already shows what was saved. */
+    async function readBackSaved(id: string, keepForm: () => boolean) {
+        const isNewest = recipeReads.begin(id);
+        try {
+            const fresh = await recipeApi.getAsync(id);
+            if (id !== recipeId.value) return;
+            if (isNewest()) recipe.value = fresh;
+            if (keepForm()) formSource.value = fresh;
+            else fillForm(fresh);
+            void loadSubstitutes();
+        } catch (err) {
+            console.warn('Reading the saved recipe back failed', err);
+        }
+    }
+
     async function loadRecipe() {
         // Captured so a slow response for a recipe we've since navigated away
         // from (sibling version link) can't overwrite the current one.
         const id = recipeId.value;
         loading.value = true;
         loadError.value = null;
+        recipeReads.begin(id);
         try {
             const fresh = await recipeApi.getAsync(id);
             if (id !== recipeId.value) return;
             recipe.value = fresh;
-            hydrateRecipeForm(form, fresh);
-            imageDirty.value = false;
-            stepImagesDirty.value = false;
+            fillForm(fresh);
         } catch (err) {
             if (id !== recipeId.value) return;
             // A missing recipe (unknown id, or a malformed one the router
@@ -264,15 +339,16 @@ function createRecipeDetail() {
         void loadSubstitutes();
     }
 
-    /** Pull the server's pantry verdicts (missing, expiring, cookable) again
-     *  after a stock level changed. Leaves `form` alone, so an unsaved edit
-     *  elsewhere on the page survives it. A failed refetch is silent: the
-     *  level is saved, and the chips catch up on the next load. */
+    /** Read the recipe again after a tap that saved on its own: a stock level,
+     *  the favourite star, cooked meals, a linked food. Leaves `form` alone, so
+     *  an unsaved edit elsewhere on the page survives it. A failed refetch is
+     *  silent: the tap is saved, and the page catches up on the next load. */
     async function refreshPantryFacts() {
         const id = recipeId.value;
+        const isNewest = recipeReads.begin(id);
         try {
             const fresh = await recipeApi.getAsync(id);
-            if (id !== recipeId.value) return;
+            if (id !== recipeId.value || !isNewest()) return;
             recipe.value = fresh;
             void loadSubstitutes();
         } catch (err) {
@@ -500,6 +576,10 @@ function createRecipeDetail() {
         stepErrorsShown,
         canSave,
         onSave,
+        saveOverTheirs,
+        clearEdits,
+        discardEdits,
+        loadLatest,
         loadRecipe,
         refreshPantryFacts,
         ingredientLabel,

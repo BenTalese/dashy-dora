@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import List
 from uuid import UUID
-
+from zoneinfo import ZoneInfo
 
 from dora_api.domain.entities.alert_interaction import AlertInteraction
 from dora_api.domain.entities.alert_preference import AlertPreference
@@ -56,7 +56,10 @@ from dora_api.features.alerts.alert_kinds import (SEVERITY_HIGH, SEVERITY_LOW,
                                                   SEVERITY_ORDER,
                                                   TIER_ACTIONABLE, TIER_FYI,
                                                   is_actionable)
-from dora_api.features.app_settings.clock import household_locale, household_today
+from dora_api.features.app_settings.clock import (household_locale,
+                                                  household_timezone,
+                                                  household_today)
+from dora_api.features.app_settings.household_date import household_date
 from dora_api.features.products.product_links import linked_stock_items
 from dora_api.features.stock_items._level_access import resolve_levels_by_item
 from dora_api.features.stock_items.stock_attention import (is_essential_low,
@@ -274,6 +277,7 @@ class GetAlertsHandler:
         # from AppSetting, falling back to the seeded default — one source
         # (R-003), never a second literal 7 here.
         window = effective_expiring_soon_window(get_or_create_app_setting(self.repository))
+        tz = household_timezone(self.repository)
 
         # Build the raw alert set (conditions, no counting yet — counts are
         # derived after the per-user interaction + preference overlay).
@@ -328,7 +332,7 @@ class GetAlertsHandler:
                 # The episode is the level change that made it low or out, so
                 # a restock and a later run-out is a new alert.
                 level_since = (
-                    item.stock_level_last_updated.date().isoformat()
+                    household_date(item.stock_level_last_updated, tz).isoformat()
                     if item.stock_level_last_updated is not None else today.isoformat()
                 )
                 if is_out_of_stock(level):
@@ -376,7 +380,7 @@ class GetAlertsHandler:
         raw.extend(self._meal_reconcile_overdue_alerts(today))
         # ── Price watches (per user) ───────────────────────────────────
         if user_id is not None:
-            raw.extend(self._price_drop_alerts(user_id))
+            raw.extend(self._price_drop_alerts(user_id, tz))
         return raw
 
     def _no_planned_meals_alerts(self, today: date) -> List[AlertDto]:
@@ -492,11 +496,12 @@ class GetAlertsHandler:
             ))
         return out
 
-    def _price_drop_alerts(self, user_id: UUID) -> List[AlertDto]:
+    def _price_drop_alerts(self, user_id: UUID, tz: ZoneInfo) -> List[AlertDto]:
         """One alert per watched product whose current price is at or below the
-        user's threshold. The episode is the offer that crossed it: a new
-        price observation at or under the line is a new alert; a price that
-        stays put is the same one, so it fires once.
+        user's threshold. The episode is the price itself: a price that stays
+        put is the same alert however often it is observed, and a different one
+        at or under the line is a new alert. Not the offer's id: that row is
+        updated in place, so one dismissal would silence every later drop.
 
         Money-gated like every price surface (R-029): with money off, no watch
         fires. `PriceAlert.threshold_price` is compared with the product's
@@ -528,11 +533,11 @@ class GetAlertsHandler:
             price = float(offer.price_now)
             if price <= 0 or price > threshold_by_product[product.id]:
                 continue
-            seen_on = offer.offered_on.date().isoformat() if offer.offered_on else None
+            seen_on = household_date(offer.offered_on, tz).isoformat() if offer.offered_on else None
             store = product.store.name if product.store is not None else None
             link = links.get(product.id)
             out.append(AlertDto(
-                alert_id = product_alert_key(product.id, f"price_drop:{offer.id}"),
+                alert_id = product_alert_key(product.id, f"price_drop:{price:.2f}"),
                 kind = "price_drop",
                 severity = SEVERITY_MEDIUM,
                 message = f"{product.name} hit your price",

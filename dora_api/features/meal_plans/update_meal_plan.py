@@ -1,6 +1,5 @@
 import logging
 from dataclasses import dataclass
-from datetime import date
 from typing import List
 from uuid import UUID
 
@@ -14,6 +13,7 @@ from dora_api.features.meal_plans._entry_writes import (
     MealPlanEntryRequest, MealPlanWriteOutcome, apply_to_entry, batch_for,
     check_entries, meal_plan_write_error_response, mint_batches, new_entry,
     resolve_recipes)
+from dora_api.features.meal_plans.plan_dates import PlanDate
 from dora_api.features.meal_plans.plan_revision import plan_revision
 from dora_api.features.meal_slots.slot_validation import (allowed_slot_names,
                                                           get_valid_slot_names)
@@ -41,7 +41,7 @@ class UpdateMealPlanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default = None, min_length = 1, max_length = 255)
-    start_date: date | None = None
+    start_date: PlanDate | None = None
     entries: List[UpdateMealPlanEntryRequest] | None = None
     # Explicit opt-in for the destructive "clear every future entry"
     # path. Sending `entries: []` without this flag is rejected so a

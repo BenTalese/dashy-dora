@@ -1,9 +1,9 @@
 #!/bin/bash
 # Dashy Dora monolithic-container entrypoint.
 #
-# Phase D / FU-186: starts dora_api in the background and finishes with
-# nginx in the foreground so the container's lifecycle matches nginx's
-# (when nginx dies, the container exits — Docker's expected behaviour).
+# Runs dora_api and nginx side by side. If either one dies the container exits,
+# so Docker's restart policy brings both back; `docker stop` is passed on, so
+# requests in flight finish first.
 # The retailer-scraping `merchant_api` + the deals `emailer` live in the
 # sibling **dora-companion** repo now.
 #
@@ -57,7 +57,28 @@ if [ "$(id -u)" = "0" ] && [ "${PUID:-0}" != "0" ]; then
     fi
 fi
 
-# ── Python service (background) ──────────────────────────────────────
+# ── Stopping ─────────────────────────────────────────────────────────
+DAPI_PID=""
+NGINX_PID=""
+stopping=0
+
+# TERM lets gunicorn finish its requests. nginx gets QUIT, which closes its
+# port but keeps relaying those requests until they are answered.
+stop_gracefully() {
+    stopping=1
+    [ -z "$DAPI_PID" ] || kill -TERM "$DAPI_PID" 2>/dev/null || true
+    [ -z "$NGINX_PID" ] || kill -QUIT "$NGINX_PID" 2>/dev/null || true
+}
+trap stop_gracefully TERM INT
+
+# `wait` also returns when a signal arrives, hence the loop.
+wait_until_gone() {
+    while kill -0 "$1" 2>/dev/null; do
+        wait "$1" || true
+    done
+}
+
+# ── Python service ────────────────────────────────────────────────────
 # FU-397: production runs a real WSGI server (gunicorn → dora_api.wsgi:app)
 # instead of Flask's dev server. `DORA_API_SERVER=auto` (default) picks
 # gunicorn when DORA_ENV is production, else the dev server; force either with
@@ -76,6 +97,10 @@ case "$DORA_API_SERVER_LC" in
         esac ;;
 esac
 
+# The API trusts the address nginx passes it only because of this flag
+# (`proxy_hops.py`). Nothing outside this container should set it.
+export DORA_CONTAINER_NGINX=true
+
 if [ "$use_gunicorn" = "1" ]; then
     echo "[startup] dora_api via gunicorn (production WSGI, gunicorn.conf.py)"
     "${RUN_AS[@]}" gunicorn -c /app/gunicorn.conf.py dora_api.wsgi:app &
@@ -86,8 +111,31 @@ fi
 DAPI_PID=$!
 echo "[startup] dora_api pid=$DAPI_PID"
 
-# ── nginx in foreground ──────────────────────────────────────────────
-# `daemon off;` keeps nginx attached to PID 1's stdout/stderr so
-# `docker logs` works without extra plumbing.
-echo "[startup] nginx (foreground) serving SPA on :5174"
-exec nginx -g "daemon off;"
+# ── nginx ────────────────────────────────────────────────────────────
+# `daemon off;` keeps nginx on this script's stdout/stderr, so `docker logs`
+# works without extra plumbing.
+echo "[startup] nginx serving SPA on :5174"
+nginx -g "daemon off;" &
+NGINX_PID=$!
+
+# ── Supervise ────────────────────────────────────────────────────────
+# A stop that arrived while the two were starting.
+[ "$stopping" = "0" ] || stop_gracefully
+
+exit_code=0
+wait -n "$DAPI_PID" "$NGINX_PID" || exit_code=$?
+
+if [ "$stopping" = "1" ]; then
+    echo "[startup] stopping"
+    exit_code=0
+else
+    died="dora_api"
+    kill -0 "$DAPI_PID" 2>/dev/null && died="nginx"
+    echo "[startup] $died exited (code $exit_code); stopping the container"
+    [ "$exit_code" != "0" ] || exit_code=1
+    kill -TERM "$DAPI_PID" "$NGINX_PID" 2>/dev/null || true
+fi
+
+wait_until_gone "$DAPI_PID"
+wait_until_gone "$NGINX_PID"
+exit "$exit_code"

@@ -955,6 +955,7 @@ def configure_mappings(db: SQLAlchemy):
         Column("quantity_max", Float, nullable=True),
         # Left out of the nutrition rollup (see the entity).
         Column("nutrition_ignored", Boolean, nullable=False, server_default=false()),
+        Column("sequence", Integer, nullable=False, server_default="0"),
         CheckConstraint(
             "stock_item_id IS NOT NULL OR raw_text IS NOT NULL",
             name="recipe_ingredient_anchor",
@@ -1061,6 +1062,7 @@ def configure_mappings(db: SQLAlchemy):
         Column("resolved_at", DateTime(timezone=True), nullable=True),
         Column("note", Text, nullable=True),
         Column("created_at", DateTime(timezone=True), nullable=False),
+        Column("drained_servings", Integer, nullable=True),
     )
 
     # PROPOSAL_MEAL_PLANS_PART_2 — a planned single cook feeding several linked
@@ -1372,6 +1374,7 @@ def configure_mappings(db: SQLAlchemy):
     Index("ix_RecipeIngredient_selected_product_id", _t["RecipeIngredient"].c.selected_product_id)
     Index("ix_RecipeIngredient_stock_item_id", _t["RecipeIngredient"].c.stock_item_id)
     Index("ix_RecipeStep_section_id", _t["RecipeStep"].c.section_id)
+    Index("ix_ShoppingListLine_planned_store_id", _t["ShoppingListLine"].c.planned_store_id)
     Index("ix_ShoppingListLine_product_id", _t["ShoppingListLine"].c.product_id)
     Index("ix_ShoppingListLine_purchased_store_id", _t["ShoppingListLine"].c.purchased_store_id)
     Index("ix_ShoppingListLine_selected_product_id", _t["ShoppingListLine"].c.selected_product_id)
@@ -1381,6 +1384,7 @@ def configure_mappings(db: SQLAlchemy):
     Index("ix_ShoppingListTemplateLine_selected_product_id", _t["ShoppingListTemplateLine"].c.selected_product_id)
     Index("ix_ShoppingListTemplateLine_stock_item_id", _t["ShoppingListTemplateLine"].c.stock_item_id)
     Index("ix_ShoppingListTemplateLine_template_id", _t["ShoppingListTemplateLine"].c.template_id)
+    Index("ix_StockItem_nutrition_food_id", _t["StockItem"].c.nutrition_food_id)
     Index("ix_StockItem_stock_group_id", _t["StockItem"].c.stock_group_id)
     Index("ix_StockItem_stock_level_id", _t["StockItem"].c.stock_level_id)
     Index("ix_StockItem_stock_location_id", _t["StockItem"].c.stock_location_id)
@@ -1718,6 +1722,7 @@ def configure_mappings(db: SQLAlchemy):
             lazy="noload",
             cascade="all, delete-orphan",
             foreign_keys=[recipe_ingredient_table.c.recipe_id],
+            order_by=recipe_ingredient_table.c.sequence,
         ),
     })
 

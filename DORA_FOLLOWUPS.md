@@ -52,6 +52,41 @@ long session summary. Distinct from the other logs:
 
 # Open
 
+## [OPEN] FU-1042 - Small assistant gaps
+- **Raised:** 2027-01-02 (code review fixes)
+- **Type:** finding
+- **What:** "What's in the pantry?" lists only items directly there, not on its shelves. A recipe's unlinked ingredient shows as "(unlinked)" instead of its text. In Basic mode "something is broken" gets a fun fact. One reply still says "primary list".
+- **Why deferred:** seen while fixing the review's assistant findings, not part of them.
+- **Recommended resolution:** next assistant pass
+
+## [OPEN] FU-1041 - Planner: two counting gaps
+- **Raised:** 2027-01-02 (code review fixes)
+- **Type:** finding
+- **What:** The week's ingredients don't subtract portions already in the cooked pool. Undoing a swap on an eaten meal and then tapping "Didn't cook" credits the wrong recipe (found by reading, not reproduced).
+- **Why deferred:** seen while fixing the review's planner findings, not part of them.
+- **Recommended resolution:** next planner pass
+
+## [OPEN] FU-1040 - Restoring a backup doesn't bring back system settings
+- **Raised:** 2027-01-02 (code review fixes)
+- **Type:** decision
+- **What:** Every install already has a settings row, so restore skips the backup's. Accounts are in a backup only when ticked, and API keys have to be made again.
+- **Why deferred:** it needs the owner's call: should a restore replace the settings of the install it runs on?
+- **Recommended resolution:** when the owner next looks at backups
+
+## [OPEN] FU-1039 - Check what Altair's older imports linked to
+- **Raised:** 2027-01-02 (code review fixes)
+- **Type:** data check
+- **What:** Recipes imported before the matcher was fixed keep their old links, such as butter to Peanut butter. Once this is deployed, also take a new backup: older files miss half the tables and may hold the USDA key.
+- **Why deferred:** it is the owner's real data.
+- **Recommended resolution:** after the next Altair deploy
+
+## [OPEN] FU-1038 - Piper is downloaded without a checksum
+- **Raised:** 2027-01-02 (code review fixes)
+- **Type:** deferred job
+- **What:** `packaging/fetch_piper.py` and the image build fetch Piper 2023.11.14-2 from GitHub unchecked. Pinning it means downloading the three archives once (about 75 MB) to hash them.
+- **Why deferred:** downloads need the owner's OK.
+- **Recommended resolution:** on that OK
+
 ## [OPEN] FU-1017 - Cup and spoon weights can come from the wrong form of a food
 - **Raised:** 2027-01-02 (checking a recipe's nutrition on Altair)
 - **Type:** finding
@@ -65,13 +100,6 @@ long session summary. Distinct from the other logs:
 - **What:** "Accept all" on Settings > Nutrition matching offered 102 confident matches on Altair, many wrong: Milk to "Crackers, milk", Almonds to "Oil, almond", Eggs to "Bread, egg", Potatoes to "Potato flour", Cinnamon to "Bread, cinnamon", Tomatoes to "Tomato powder". `suggestions._score` ignores which word is the head of the USDA name, and ties go to the shorter name, so a one-word item matches any short name containing it. The button's promise (near-certain only) doesn't hold.
 - **Why deferred:** the task was linking data, not changing the matcher.
 - **Recommended resolution:** now, before anyone uses "Accept all": weigh the USDA head noun (the part before the first comma, after generic prefixes like "Nuts," and "Spices,") and prefer "raw"/"whole" rows. The hand-checked links on Altair are a ready calibration set.
-
-## [OPEN] FU-1015 - Picking an Open Food Facts result returns a 500 when that service is busy
-- **Raised:** 2027-01-02 (linking Altair's stock items to foods)
-- **Type:** finding
-- **What:** `POST /api/nutrition/foods/resolve` lets the `RuntimeError` from `_fetch_json` escape, so a 429 or 503 from Open Food Facts reaches the user as a server error. The search endpoint already handles the same failure and reports it in `sources_failed`.
-- **Why deferred:** outside the linking task.
-- **Recommended resolution:** opportunistic: catch it in `resolve_food_endpoint` and say the service is busy, try again shortly.
 
 ## [OPEN] FU-1014 - onnxruntime in the Docker image tries to use Microsoft telemetry
 - **Raised:** 2027-01-01 (voice preview fix)
@@ -111,6 +139,7 @@ long session summary. Distinct from the other logs:
 - **Type:** finding
 - **What:** `MainLayout.vue`'s route `<FadeTransition>` has no `mode="out-in"` (its own comment recommends it), so for the length of the fade both pages are in the document, the leaving one above the entering one. Measured on cookbook back navigation: document height 9740 during the overlap vs 8139 after. FU-995 works around it in `scrollBehavior`; it may also show as a brief flash of the new page lower down.
 - **Why deferred:** changes the feel of every page transition; not reported.
+- **Note (2027-01-02):** R-037 rules out `out-in`, because it blanked pages. Only the absolute-positioned leave is open.
 - **Recommended resolution:** opportunistic; decide `out-in` (or absolute-positioned leave) with the owner
 
 ## [OPEN] FU-992 — Cookbook loads and renders every recipe at once; no list should

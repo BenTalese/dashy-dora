@@ -75,6 +75,10 @@ describe('flattenCookSteps', () => {
             .toEqual(['No instructions provided.']);
         expect(flattenCookSteps(null)).toHaveLength(1);
     });
+
+    it('has no steps for a photo method, whatever text the recipe also holds', () => {
+        expect(flattenCookSteps(recipe({ steps_mode: 'image', instructions: 'Hidden' }))).toEqual([]);
+    });
 });
 
 describe('stepIngredientIds', () => {
@@ -93,6 +97,22 @@ describe('stepIngredientIds', () => {
         const [s] = flattenCookSteps(recipe({ steps_mode: 'freeform', instructions: 'Grate the Cheddar over the pasta' }));
         expect([...stepIngredientIds(s!, ingredients)].sort()).toEqual(['i1', 'i2']);
     });
+
+    it('matches whole words only, singular or plural', () => {
+        const lit = (text: string, name: string) => {
+            const [s] = flattenCookSteps(recipe({ steps_mode: 'freeform', instructions: text }));
+            return stepIngredientIds(s!, [
+                { recipe_ingredient_id: 'i', label: null, stock_item_name: name, raw_text: null },
+            ]).size === 1;
+        };
+        expect(lit('Boil the pasta', 'Oil')).toBe(false);
+        expect(lit('Slice the eggplant', 'Egg')).toBe(false);
+        expect(lit('Beat the eggs.', 'Egg')).toBe(true);
+        expect(lit('Beat one egg', 'Eggs')).toBe(true);
+        expect(lit('Chop the tomatoes', 'Tomato')).toBe(true);
+        expect(lit('Add a strawberry', 'Strawberries')).toBe(true);
+        expect(lit('Stir in the (light) milk', 'Milk')).toBe(true);
+    });
 });
 
 describe('sniffTimerMinutes', () => {
@@ -100,5 +120,22 @@ describe('sniffTimerMinutes', () => {
         expect(sniffTimerMinutes('Simmer for 20 minutes')).toBe(20);
         expect(sniffTimerMinutes('Bake 1.5 hours')).toBe(90);
         expect(sniffTimerMinutes('Season to taste')).toBeNull();
+    });
+
+    it('adds the minutes that follow the hours', () => {
+        expect(sniffTimerMinutes('Bake for 1 hour 30 minutes')).toBe(90);
+        expect(sniffTimerMinutes('Roast 2 hrs and 15 mins')).toBe(135);
+        expect(sniffTimerMinutes('Rest 1h30m')).toBe(90);
+    });
+
+    it('reads fractions and ranges', () => {
+        expect(sniffTimerMinutes('Simmer 1½ hours')).toBe(90);
+        expect(sniffTimerMinutes('Simmer for 1 1/2 hours')).toBe(90);
+        expect(sniffTimerMinutes('Chill ½ hour')).toBe(30);
+        expect(sniffTimerMinutes('Bake 20-25 minutes')).toBe(25);
+    });
+
+    it('takes the first duration in the step', () => {
+        expect(sniffTimerMinutes('Simmer for 1 hour, stirring every 10 minutes')).toBe(60);
     });
 });

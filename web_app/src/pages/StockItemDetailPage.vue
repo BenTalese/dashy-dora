@@ -45,6 +45,9 @@
 
         <q-banner v-if="loadError" class="dora-bg-negative-soft text-negative q-mb-md" dense rounded>
             {{ loadError }}
+            <template #action>
+                <BaseButton variant="ghost" dense :icon="ICONS.refresh" label="Retry" :loading="loading" @click="loadDetail" />
+            </template>
         </q-banner>
 
         <FadeTransition mode="out-in">
@@ -288,6 +291,7 @@
         detail,
         loading,
         loadError,
+        loadDetail,
         busy,
         buyVerdictInvalidate,
         scanningEnabled,

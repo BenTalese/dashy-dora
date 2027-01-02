@@ -20,6 +20,9 @@ import { usePantryBeliefs } from 'src/composables/usePantryBeliefs';
 import { resetNutritionImportWatch } from 'src/composables/useNutritionImportWatch';
 import { usePlannedDemand } from 'src/composables/usePlannedDemand';
 import { refreshDemoMode } from 'src/composables/useDemoMode';
+import { clearDoraScore } from 'src/composables/useDoraScore';
+import { invalidateReconcileQueue } from 'src/composables/useReconcileQueue';
+import { resetSessionStores } from 'src/stores/resetSessionStores';
 import { computed, readonly, ref } from 'vue';
 
 const authApiService = new AuthApiService();
@@ -215,6 +218,9 @@ export const useAuthStore = defineStore('auth', () => {
         usePantryBeliefs().clear();
         resetNutritionImportWatch();
         usePlannedDemand().clear();
+        clearDoraScore();
+        invalidateReconcileQueue();
+        resetSessionStores();
     };
 
     const logoutAsync = async () => {

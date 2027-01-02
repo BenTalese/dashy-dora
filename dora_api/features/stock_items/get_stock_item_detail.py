@@ -440,8 +440,9 @@ def build_linked_products(stock_item: StockItem) -> List[LinkedProductDto]:
                 store_name = p.store.name,
                 size = p.size,
                 web_url = p.web_url,
-                price_now = p.current_offer.price_now if p.current_offer else None,
-                price_was = p.current_offer.price_was if p.current_offer else None,
+                # 0.00 stands for "no price yet" on an ingested product.
+                price_now = (p.current_offer.price_now or None) if p.current_offer else None,
+                price_was = (p.current_offer.price_was or None) if p.current_offer else None,
             )
             for p in (stock_item.products or [])
         ),

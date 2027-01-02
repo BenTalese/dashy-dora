@@ -8,7 +8,7 @@ from dora_api.domain.entities.base_entity import BaseEntity
 @dataclass
 class PriceAlert(BaseEntity):
     """Per-user "tell me when this product hits this price" watch. It fires
-    as the `price_drop` alert, once per offer that crosses the threshold (the
+    as the `price_drop` alert, once per price that crosses the threshold (the
     alert's episode key), so the row carries no fired-at state."""
     user_id: UUID
     product_id: UUID

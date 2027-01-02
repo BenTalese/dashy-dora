@@ -5,27 +5,31 @@ The rule has two halves, and only one of them can live in the schema:
 - **Done lists are receipts and keep their lines.** The FKs are ON DELETE
   SET NULL, and `display_name_snapshot` (frozen at `POST /finish`) keeps the
   orphaned line readable.
-- **Draft and shopping lists drop the line entirely.** A line you can no
-  longer buy is noise on a list you are about to shop, and those lists carry
-  no historic value.
+- **Active lists drop the line entirely.** A line you can no longer buy is
+  noise on a list you are about to shop, and those lists carry no historic
+  value. A pantry item's line that also names a product is the item's: deleting
+  the product only takes the product off it. If the item already has its own
+  line there, the product's line goes instead of becoming a second one.
 
 A foreign key cannot express the second half — it can't branch on the parent
 list's status — so deletion happens here, before the anchor row goes and the
 database applies SET NULL to whatever is left.
 
-Callers: `stock_items.delete_stock_item`, and product delete when batch C
-lands. Both pass exactly one of the two ids.
+Callers: `stock_items.delete_stock_item` and `products.delete_product`. Both
+pass exactly one of the two ids.
 """
 from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import exists, select
+from sqlalchemy.orm import aliased
 
 from dora_api.domain.entities.product import Product
 from dora_api.domain.entities.shopping_list import (
     SHOPPING_LIST_STATUS_DONE, ShoppingList, ShoppingListLine)
 from dora_api.domain.entities.stock_item import StockItem
+from dora_api.features.shopping_lists._restock import release_lines
 from dora_api.infrastructure.ports import Repository
 
 
@@ -40,7 +44,7 @@ def prepare_lines_for_anchor_delete(
 
     Two steps, in order:
 
-    1. **Delete** the lines on draft/shopping lists.
+    1. **Delete** the lines on active lists that are this anchor's own.
     2. **Snapshot** any surviving (done-list) line that still has no name.
 
     Step 2 is a backstop, not a duplicate of the finish-time snapshot. A list
@@ -69,17 +73,30 @@ def prepare_lines_for_anchor_delete(
     active_list_ids = select(ShoppingList.id).where(
         ShoppingList.status != SHOPPING_LIST_STATUS_DONE
     )
+    on_active_list = ShoppingListLine.shopping_list_id.in_(active_list_ids)
 
-    result = session.execute(
-        delete(ShoppingListLine).where(
-            anchor & ShoppingListLine.shopping_list_id.in_(active_list_ids)
+    own_lines = anchor & on_active_list
+    if product_id is not None:
+        item_line = aliased(ShoppingListLine)
+        own_lines = own_lines & (
+            ShoppingListLine.stock_item_id.is_(None)
+            | exists().where(
+                (item_line.shopping_list_id == ShoppingListLine.shopping_list_id)
+                & (item_line.stock_item_id == ShoppingListLine.stock_item_id)
+                & item_line.product_id.is_(None)
+            )
         )
-    )
-    deleted = result.rowcount or 0
+    going = list(session.execute(select(ShoppingListLine).where(own_lines)).scalars())
+    if product_id is not None:
+        release_lines(repository, going)
+    for line in going:
+        repository.remove(line)
+    session.flush()
+    deleted = len(going)
 
     survivors = list(session.execute(
         select(ShoppingListLine).where(
-            anchor & (ShoppingListLine.display_name_snapshot.is_(None))
+            anchor & ~on_active_list & ShoppingListLine.display_name_snapshot.is_(None)
         )
     ).scalars())
     snapshot_line_display_names(repository, survivors)

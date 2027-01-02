@@ -63,4 +63,17 @@ describe('createOverlayCache', () => {
         expect(cache.result.value).toBeNull();
         expect(cache.loaded.value).toBe(false);
     });
+
+    it('asks again when invalidated during a load', async () => {
+        let resolve!: (r: Result) => void;
+        const fetch = vi.fn()
+            .mockReturnValueOnce(new Promise<Result>((r) => { resolve = r; }))
+            .mockResolvedValue({ enabled: true, map: { a: 2 } });
+        const cache = cacheOver(fetch);
+        const pending = cache.loadAsync();
+        cache.invalidate();
+        resolve({ enabled: true, map: { a: 1 } });
+        await pending;
+        expect(cache.entryFor('a')).toBe(2);
+    });
 });

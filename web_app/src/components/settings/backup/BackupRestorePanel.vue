@@ -96,7 +96,7 @@
             </div>
         </div>
     </SettingsSection>
-    <RestoreReportDialog v-model="reportOpen" :report="report" @close="onCloseReport" />
+    <RestoreReportDialog v-model="reportOpen" :report="report" />
 </template>
 
 <script lang="ts" setup>
@@ -110,16 +110,16 @@
     import RestoreReportDialog from 'src/components/settings/backup/RestoreReportDialog.vue';
     import { useChunkedUpload } from 'src/composables/useChunkedUpload';
     import { useConfirm } from 'src/composables/useConfirm';
+    import { formatDate } from 'src/composables/useDateFormat';
     import { formatFileSize, formatNumber } from 'src/composables/useMoney';
     import {
+        buildRestoreReport,
         formatBackupTimestamp,
         sectionLabel,
         type RestoreReport,
-        type RestoreReportRow,
     } from 'src/helpers/backupSections';
     import DataApiService, { type BackupSection } from 'src/services/api/dataApiService';
     import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
-    import { useAuthStore } from 'src/stores/authStore';
     import { ICONS } from 'src/style/icons';
     import { useQuasar } from 'quasar';
     import { computed, ref } from 'vue';
@@ -128,7 +128,6 @@
 
     const $q = useQuasar();
     const { confirm } = useConfirm();
-    const authStore = useAuthStore();
     const dataApi = new DataApiService();
 
     const inspecting = ref(false);
@@ -151,7 +150,10 @@
 
     interface InspectSampleRow {
         id: string;
-        name: string;
+        name: string | null;
+        /** A plan's week or when the row was made: names an unnamed row. */
+        date: string | null;
+        duplicate: boolean;
     }
     interface InspectSample {
         rows: InspectSampleRow[];
@@ -168,9 +170,8 @@
     }
 
     // Sections the user can pick into in the restore tree — the server's
-    // `pickable` flag (the tables with a natural duplicate key). Sub-tables
-    // (lines, ingredients, m2m, historic offers) ride along server-side via
-    // CHILD_AUTO_INCLUDE, so they are never offered directly.
+    // `pickable` flag. Sub-tables (lines, ingredients, links, history) ride
+    // along server-side, so they are never offered directly.
     const pickableKeys = computed(() =>
         props.sections.filter((s) => s.pickable).map((s) => s.key),
     );
@@ -193,7 +194,6 @@
 
     const treeNodes = computed<TreeNode[]>(() => {
         if (!preview.value) return [];
-        const dupes = preview.value.duplicates;
         const out: TreeNode[] = [];
 
         for (const section of pickableKeys.value) {
@@ -201,21 +201,17 @@
             const total = preview.value.entity_counts[section] ?? 0;
             if (!sample || total === 0) continue;
 
-            const dupNames = new Set(dupes[section] ?? []);
-            const children: TreeNode[] = sample.rows.map((row) => {
-                const isDuplicate = dupNames.has(row.name);
-                return {
-                    key: `${section}:${row.id}`,
-                    label: row.name,
-                    section,
-                    compositeId: row.id,
-                    duplicate: isDuplicate,
-                    // q-tree honours `noTick` to keep a leaf in the tree but
-                    // skip ticking; combined with `disabled` it greys out.
-                    noTick: isDuplicate,
-                    disabled: isDuplicate,
-                };
-            });
+            const children: TreeNode[] = sample.rows.map((row) => ({
+                key: `${section}:${row.id}`,
+                label: row.name || formatDate(row.date) || 'Unnamed',
+                section,
+                compositeId: row.id,
+                duplicate: row.duplicate,
+                // q-tree honours `noTick` to keep a leaf in the tree but
+                // skip ticking; combined with `disabled` it greys out.
+                noTick: row.duplicate,
+                disabled: row.duplicate,
+            }));
 
             // For truncated sections, surface an overflow leaf so the user
             // knows there's more — selection beyond the sample requires
@@ -375,35 +371,7 @@
                 selection,
                 mode,
             });
-            const totalCreated = Object.values(summary.created).reduce((a, b) => a + b, 0);
-            const totalSkipped = Object.values(summary.skipped).reduce((a, b) => a + b, 0);
-
-            // Build the per-section report rows — only show sections that
-            // actually saw activity (created or skipped). Sub-tables that
-            // were touched by parent auto-include get reported too.
-            const rows: RestoreReportRow[] = [];
-            for (const section of props.sections) {
-                const created = summary.created[section.key] ?? 0;
-                const skipped = summary.skipped[section.key] ?? 0;
-                if (created === 0 && skipped === 0) continue;
-                rows.push({
-                    section: section.key,
-                    label: section.label,
-                    created,
-                    skipped,
-                });
-            }
-
-            report.value = {
-                ok: true,
-                headline:
-                    `Restored ${totalCreated} row(s), skipped ${totalSkipped}` +
-                    (summary.warnings.length
-                        ? ` (${summary.warnings.length} warning${summary.warnings.length === 1 ? '' : 's'}).`
-                        : '.'),
-                rows,
-                warnings: summary.warnings,
-            };
+            report.value = buildRestoreReport(props.sections, summary);
             reportOpen.value = true;
             // The staged file was consumed server-side; forget the id (so the
             // clear below doesn't abort, and 404, a phantom upload) and drop
@@ -424,24 +392,6 @@
         }
     }
 
-    // a successful restore can invalidate `authStore.currentUser`
-    // (users table restored ⇒ different `is_admin`, or the caller's row is
-    // gone entirely). "Reload now" is the operator's recommended path, but
-    // if they hit Close instead, at least sync the auth cache so the router
-    // guard + admin surfaces stop believing the stale identity. Other
-    // stores stay potentially stale — the "Reload now" affordance still
-    // exists for that. A 401 from a deleted-user refresh is handled by
-    // the axios interceptor (clears currentUser → login redirect).
-    async function onCloseReport() {
-        reportOpen.value = false;
-        if (report.value?.ok) {
-            try {
-                await authStore.refreshAsync();
-            } catch {
-                // Swallow — interceptor handles auth-invalidating errors.
-            }
-        }
-    }
 </script>
 
 <style scoped lang="scss">

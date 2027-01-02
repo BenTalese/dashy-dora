@@ -10,6 +10,194 @@ resolutions go at the **top**.
 
 ---
 
+## [RESOLVED] FU-1037 - Housekeeping from the full review
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** L2: 8 npm advisories, all with fixes; run `pip-audit` too. L1: the API fuzz test calls a live food service, so it can fail when that is slow. L17: two missing indexes. Dead files and functions, two files committed by accident, and the duplicated "load a setting once" code. The local venv is behind `requirements.txt`.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** opportunistic; package updates before the next release
+- **State note (2027-01-02):** fixed: 0 npm advisories in what ships (Quasar 2.32.3, Vue 3.5); dead code and stray files removed; the fuzz test is offline; both indexes added. Development-only npm advisories remain, `pip-audit` wasn't run, and the local venv is still behind `requirements.txt`.
+
+## [RESOLVED] FU-1036 - Smaller screen problems
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M11: the timer reads "1 hour 30 minutes" as 30. M14: photo cook mode moves hidden steps. M45: cook voice stops after a silence (confirm on a phone). M46: app shortcuts and the share target open the Dashboard. M44: "Your pantry is empty" while loading. M47: no reason for a refused password. M49: the welcome tour can restore deleted defaults. L6, L7 and L9 to L15.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** opportunistic, by surface
+- **State note (2027-01-02):** fixed: all fixed. Voice, install shortcuts and sharing need a phone (`DORA_VERIFY.md`).
+
+## [RESOLVED] FU-1035 - Dates are a day out for households away from UTC
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M30, R-021: the report range, unnamed list names, the meals-cooked chart, "probably due", stocktake overdue days and alert dates take the UTC day.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** opportunistic; share `budget.py`'s `_household_date`
+- **State note (2027-01-02):** fixed: one `household_date`, used everywhere the list named, and in backup file names.
+
+## [RESOLVED] FU-1034 - Ordinary bad input gives a 500 or is stored
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M58: bad filter values, huge page numbers, far-away dates and deleted ids return 500. Finishing a cook after its recipe was deleted also loses the level change. L4: infinite numbers and blank names are accepted. M59: CSV import garbles accented names saved by Excel.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** opportunistic, in one pass over the shared parser and request models
+- **State note (2027-01-02):** fixed: bad filters, pages, dates, ids and numbers get a 400; blank names are refused; Excel's CSV accents read right.
+
+## [RESOLVED] FU-1033 - Server and release hardening
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M55: in Docker a dead API looks healthy and never restarts. M56: a pre-release is pushed as `:latest`. M57: large anonymous requests are read before the sign-in check. L16: `data/` and `.venv` aren't in `.dockerignore`. L3: reset links survive a password change, and smaller sign-in points.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** before the next release
+- **State note (2027-01-02):** fixed: all fixed but the Piper checksum: FU-1038. The container changes haven't been run in Docker (`DORA_VERIFY.md`).
+
+## [RESOLVED] FU-1032 - Assistant: one tool always fails, and some answers are wrong
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M50: "what's in the fridge?" always fails. M51: counts stop at 25 and include finished lists. M52: a meal can be saved into another week. M53: questions say "None" and "Which one?" can't be answered. M54: a bad AI address gives a 500. L8: "do we have chicken" gets a greeting.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** next assistant pass; M50 is a one-line fix
+- **State note (2027-01-02):** fixed: M50 to M54 and L8 fixed, and "Which one?" can be answered. Smaller things seen: FU-1042.
+
+## [RESOLVED] FU-1031 - Web app: late responses and failed refreshes show the wrong thing
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M38: settings pages wipe the field you're typing in. M39: an older response can undo a tick or level on screen. M40: a saved change is reported as failed, so a retry logs waste twice. M42: a failed first check keeps default currency, units and flags until reload.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** one pass with two shared helpers (load a list, load a setting once)
+- **State note (2027-01-02):** fixed: `latestLoad.ts` and `createSettingLoader.ts` replace the per-store copies.
+
+## [RESOLVED] FU-1030 - Pushes and emails get lost, doubled or stuck
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M31: a failed push is marked sent. M32: the push job clears the deals email's sent mark. M33: deactivated users still get pushes. M34: a dismissed price watch stays silent. M35: one attempt only. M36: no timeouts on sending. M37: the desktop app never runs scheduled jobs. Fix M32 before M35, or retries will send doubles.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** next time alerts are touched, or now if push is in use on Altair
+- **State note (2027-01-02):** fixed: M31 to M37 fixed: each alert is tracked until it's really sent, and retried.
+
+## [RESOLVED] FU-1029 - Prices and products: $0 costs, overwritten sizes, lost lines
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M16: a linked product with no price makes an ingredient cost $0. M17: a second size of a custom product overwrites the first one's price. M18: deleting a product also removes the pantry item's list line and barcode. M19: correcting a harvested price keeps the wrong basis. M21: "6 leaves" is priced as six bunches.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** next pricing pass; M16 first
+- **State note (2027-01-02):** fixed: all fixed. First prices already overwritten can't be recovered.
+
+## [RESOLVED] FU-1028 - Shopping lists: duplicates, wrong list, changing receipts
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M26: two devices adding an item make two lines. M29: deleting an active list leaves its ticked items Stocked (check with the owner that this isn't wanted). M43: Quick add can use the previous list. M20: a finished receipt's total changes after a later shop. M41: one failed lookup leaves the page on its skeleton. M48: blank list names in My Products.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** next shopping pass
+- **State note (2027-01-02):** fixed, except M29, which goes the other way by the owner's decision: neither deleting nor clearing a list changes stock levels. Unticking or removing one item still puts its level back.
+
+## [RESOLVED] FU-1027 - Meal planner: wrong demand, lost weeks and failures that blank the page
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M22: plan ingredients still ask for food already cooked. M23: a failed save, swap, clear or template replaces the page with the error screen. M24: emptying the servings box removes the meal. M25: two devices can create two plans for a week. M27: "Didn't cook" can create portions. M28: swaps suggest one recipe for several meals.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** next planner pass; M22 and M24 first
+- **State note (2027-01-02):** fixed: M22 to M28 fixed. Two older gaps seen on the way: FU-1041.
+
+## [RESOLVED] FU-1026 - "Free from X" can return recipes containing X
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M6: the recipe filter and the assistant's suggestions check only ingredients linked to a pantry item, so "100g peanuts" as free text passes "free from peanut".
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** now, since people will use it for allergies
+- **State note (2027-01-02):** fixed: both places also check the text of unlinked ingredients.
+
+## [RESOLVED] FU-1025 - Accented names: can't sign in, and duplicates get through (SQLite)
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M5: a user called "Émile" can be created but never signs in, and "Éclairs" can be added twice. SQLite's `lower()` handles only ASCII.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** opportunistic; one small fix in the connect hook
+- **State note (2027-01-02):** fixed: the SQLite connection has a Unicode `lower`.
+
+## [RESOLVED] FU-1024 - Start-up can move, wipe or half-migrate a database
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** M1: boot moves `data/dora.data.db` to a new SQLite path, so a first `pytest` run can wipe it. M2: test start-up drops all tables in whatever database is configured (this nearly happened to the local `dora` Postgres during the review). M3: `DORA_DEBUG=true` in production skips migrations. M4: an interrupted SQLite migration can block every later boot.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** before the next release; M2 first, it's small
+- **State note (2027-01-02):** fixed: the legacy move is gone, test start-up refuses a database without "test" in its name, production always migrates, and a SQLite upgrade is one transaction with a copy kept first.
+
+## [RESOLVED] FU-1023 - Dora can't be installed on an empty Postgres
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** H7: migration `8d3f1e5a9c40` drops `StockLocation` while `StockItem` still references it. It is the only blocker: with it patched in a scratch copy, all 172 revisions run. The Postgres migration test should start from an empty database. M15: ingredient order has no column, so Postgres may reorder a recipe (not run).
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** before the next release
+- **State note (2027-01-02):** fixed: all revisions run on an empty Postgres, held by a test that makes its own temporary database. Ingredient order has a column.
+
+## [RESOLVED] FU-1022 - Recipe page loses edits
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** H5: Favourite, adjusting cooked meals and linking a food wipe unsaved edits. H6: section order never saves. M8: typing during a save is lost under "Saved". M9: saving in another method mode strips step links. M7: two people editing one recipe overwrite each other (R-103).
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** now: H5 and H6 are a few lines each. The revision check (M7) can follow
+- **State note (2027-01-02):** fixed: those actions keep unsaved edits, sections save, typing during a save is kept, step links survive, and a second editor is asked what to do. Driven in the running app.
+
+## [RESOLVED] FU-1021 - Stocktake: agreeing with Dora keeps the old level
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** H4: "Dora thinks Low, but is currently Stocked" plus "That's right" only stamps the check date, so the item stays Stocked and Dora's guess is dropped. A ticked row that differs should set the level Dora believes.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** now
+- **State note (2027-01-02):** fixed: agreeing sets the level Dora believes, through the normal level change. Driven in the running app.
+
+## [RESOLVED] FU-1020 - Downloading a nutrition dataset again unlinks every pantry item
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** H3: the import deletes the old foods, which clears each item's link, and nothing restores them. It commits in three steps, so a failure part way leaves neither. Re-link by `source_ref` in one transaction. M13 (the food picker cuts to 25 before ranking) is in the same folder.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** now; until then, don't use "Re-download" on Altair
+- **State note (2027-01-02):** fixed: the download updates foods in place by `source_ref`, in one transaction, so links stay. The food picker ranks before it cuts.
+
+## [RESOLVED] FU-1019 - Recipe import links ingredients to the wrong pantry item, and misreads amounts
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** H2: "butter" links to Peanut butter even when Butter exists, because the match is case-sensitive and rewards partial names. Also M10 ("1.5 hours" is 300 minutes, "1,000 g" is 1), M12 (a name clash shows no reason) and L5 (slow on thousands of blank lines). Check the links on recipes already imported on Altair.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** now: the matcher first, then the amount and time parsing
+- **State note (2027-01-02):** fixed: links only on a plain match, amounts and times read right, a taken name is explained, long pastes are fast. Recipes already imported keep their links: FU-1039.
+
+## [RESOLVED] FU-1018 - Backups leave out half the tables, and a restore often fails
+- **Raised:** 2027-01-02 (full code review)
+- **Type:** finding
+- **What:** H1: a restore rolls back with a 500 if the backup has a pantry item linked to a food, a recipe with ingredient sections, or a cook batch, and the target lacks that parent row. 32 of 63 tables are in no section. Unnamed plans and lists are skipped as duplicates of each other. Altair's pantry was linked to foods on 2027-01-02, so its backups are affected now. Fix with a test that every mapped table is a section or on a written exclusion list.
+- **Where and how checked:** [FULL_CODE_REVIEW_2027-01-02](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md), by the H, M and L numbers.
+- **Why deferred:** the task was a review with no code changes.
+- **Recommended resolution:** now, before anyone relies on a backup. Until then, copy the SQLite file
+- **State note (2027-01-02):** fixed: 56 of 63 tables are backed up and the other 7 are on a written list; `test_backup_coverage.py` fails when a new table is on neither (R-108). Missing links are left out with a warning instead of failing the restore. What restore still doesn't bring back: FU-1040.
+
+## [RESOLVED] FU-1015 - Picking an Open Food Facts result returns a 500 when that service is busy
+- **Raised:** 2027-01-02 (linking Altair's stock items to foods)
+- **Type:** finding
+- **What:** `POST /api/nutrition/foods/resolve` lets the `RuntimeError` from `_fetch_json` escape, so a 429 or 503 from Open Food Facts reaches the user as a server error. The search endpoint already handles the same failure and reports it in `sources_failed`.
+- **Why deferred:** outside the linking task.
+- **Recommended resolution:** opportunistic: catch it in `resolve_food_endpoint` and say the service is busy, try again shortly.
+- **State note (2027-01-02):** fixed: resolving a food says the service is busy instead of a 500.
+
 ## [RESOLVED] FU-1013 - A deploy copies the laptop's `.local` dev data into Altair's image
 - **Raised:** 2026-12-30 (voice downloads)
 - **Type:** finding

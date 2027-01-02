@@ -249,6 +249,7 @@
 </template>
 
 <script lang="ts" setup>
+    import { downloadCsv } from 'src/services/files/downloadHelpers';
     import BaseButton from 'src/components/BaseButton.vue';
     import BaseSelect from 'src/components/BaseSelect.vue';
     import { formatDateTime as formatLocaleDateTime } from 'src/composables/useDateFormat';
@@ -264,7 +265,7 @@
     import SettingsRow from 'src/components/settings/SettingsRow.vue';
     import InfoTip from 'src/components/help/InfoTip.vue';
     import { useAppSettingDrafts } from 'src/composables/useAppSettingDrafts';
-    import { isAlreadyNotified } from 'src/services/errorHandling/apiErrorHandler';
+    import { describeApiError, isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
 
     const $q = useQuasar();
     const auditApi = new AuditApiService();
@@ -354,7 +355,7 @@
             total.value = result.total;
             page.value = nextPage;
         } catch (err) {
-            loadError.value = err instanceof Error ? err.message : String(err);
+            loadError.value = describeApiError(err) || "Couldn't load the audit log.";
         } finally {
             loading.value = false;
         }
@@ -377,7 +378,7 @@
                 $q.notify({
                     type: 'negative',
                     message: "Couldn't load that event.",
-                    caption: err instanceof Error ? err.message : String(err),
+                    caption: toastCaption(err),
                 });
             }
         }
@@ -391,46 +392,16 @@
     }
 
     function exportCsv() {
-        const header = [
+        const columns = [
             'occurred_at', 'severity', 'action', 'actor_username',
             'actor_user_id', 'actor_ip', 'entity_type', 'entity_id', 'request_id',
             'payload',
-        ];
-        const escape = (value: unknown) => {
-            let s: string;
-            if (value === null || value === undefined) s = '';
-            else if (typeof value === 'string') s = value;
-            else if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint')
-                s = String(value);
-            else s = JSON.stringify(value) ?? '';
-            return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-        };
-        const lines = [header.join(',')];
-        for (const row of rows.value) {
-            lines.push([
-                row.occurred_at,
-                row.severity,
-                row.action,
-                row.actor_username ?? '',
-                row.actor_user_id ?? '',
-                row.actor_ip ?? '',
-                row.entity_type ?? '',
-                row.entity_id ?? '',
-                row.request_id ?? '',
-                row.payload === null || row.payload === undefined
-                    ? ''
-                    : JSON.stringify(row.payload),
-            ].map(escape).join(','));
-        }
-        const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = `audit-events-${new Date().toISOString().slice(0, 10)}.csv`;
-        document.body.appendChild(anchor);
-        anchor.click();
-        document.body.removeChild(anchor);
-        URL.revokeObjectURL(url);
+        ] as const;
+        downloadCsv(
+            columns,
+            rows.value.map((row) => columns.map((column) => row[column])),
+            `audit-events-${new Date().toISOString().slice(0, 10)}.csv`,
+        );
     }
 
     // ── Retention ────────────────────────────────────────────────────

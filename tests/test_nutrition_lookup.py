@@ -6,6 +6,10 @@ failed is reported rather than silently reducing the result list (a search that
 quietly drops OFF looks identical to "no such food", which would send someone
 off to type numbers by hand).
 """
+from http.client import IncompleteRead, RemoteDisconnected
+from types import SimpleNamespace
+from urllib.error import HTTPError, URLError
+
 import pytest
 
 from dora_api.domain.entities.nutrition_food import (
@@ -15,7 +19,7 @@ from dora_api.domain.entities.nutrition_food import (
 )
 from dora_api.features.nutrition import lookup as lookup_module
 from dora_api.features.nutrition.lookup import (
-    FoodResult, _rank, looks_like_barcode, search_foods,
+    FoodResult, FoodServiceError, _rank, looks_like_barcode, search_foods,
 )
 
 
@@ -26,16 +30,9 @@ class _Setting:
 
 
 class _NoLocalRepo:
-    """Repository stand-in for the source-fan-out cases — local always empty,
+    """Repository stand-in for the source-fan-out cases: local always empty,
     so the assertions are about which live sources were asked."""
-    def get(self, _entity):
-        return self
-
-    def where(self, _condition):
-        return self
-
-    def all(self):
-        return []
+    session = SimpleNamespace(execute=lambda _query: SimpleNamespace(scalars=lambda: []))
 
 
 #region barcode detection
@@ -91,6 +88,12 @@ def test__rank__PrefixMatch__OutranksMidStringMatch():
     ], "banana")
 
     assert ranked[0].name == "Banana, raw"
+
+
+def test__rank__WholeWord__OutranksALongerWordThatStartsTheSame():
+    ranked = _rank([_result(name="Eggnog", id="a"), _result(name="Eggs, whole, raw", id="b")], "egg")
+
+    assert ranked[0].name == "Eggs, whole, raw"
 
 
 def test__rank__FoodWithNoEnergy__SinksBelowOneThatHasIt():
@@ -179,7 +182,7 @@ def test__search__UsdaKeySet__ApiIsAsked(monkeypatch):
 
 def test__search__LiveSourceFails__IsReportedNotSwallowed(monkeypatch):
     def boom(text):
-        raise RuntimeError("couldn't reach the service")
+        raise FoodServiceError("couldn't reach the service")
 
     monkeypatch.setattr(lookup_module, "_off_by_text", boom)
     result = search_foods(_NoLocalRepo(), _Setting(), "banana")
@@ -212,22 +215,26 @@ def test__search__EveryResultCarriesItsSourceLabel(monkeypatch):
 #region transient-failure retry
 
 
-def test__is_transient__ServiceUnavailable__IsWorthRetrying():
+@pytest.mark.parametrize("error, transient", [
     # Open Food Facts' search endpoint flaps between 200 and 503 within
-    # seconds; a single retry turns most of that into a normal result instead
-    # of an empty picker.
-    from dora_api.features.nutrition.lookup import _is_transient
+    # seconds; one retry turns most of that into a normal result.
+    (HTTPError("http://x", 503, "busy", None, None), True),
+    (HTTPError("http://x", 429, "slow down", None, None), True),
+    (TimeoutError(), True),
+    (RemoteDisconnected(), True),
+    (ConnectionResetError(), True),
+    (IncompleteRead(b""), True),
+    (HTTPError("http://x", 404, "nope", None, None), False),
+    (URLError("no such host"), False),
+])
+def test__fetch_json_once__EveryNetworkFailure__IsAFoodServiceError(monkeypatch, error, transient):
+    def fail(*_args, **_kwargs):
+        raise error
 
-    assert _is_transient("couldn't reach the service (HTTP Error 503: ...)") is True
-    assert _is_transient("couldn't reach the service (HTTP Error 429: ...)") is True
-    assert _is_transient("timed out") is True
-
-
-def test__is_transient__NotFoundOrBadPayload__IsNotRetried():
-    from dora_api.features.nutrition.lookup import _is_transient
-
-    assert _is_transient("couldn't reach the service (HTTP Error 404: ...)") is False
-    assert _is_transient("unexpected response shape") is False
+    monkeypatch.setattr(lookup_module, "urlopen", fail)
+    with pytest.raises(FoodServiceError) as caught:
+        lookup_module._fetch_json_once("http://x", "test")
+    assert caught.value.transient is transient
 
 
 def test__fetch_json__RetriesOnceThenSucceeds(monkeypatch):
@@ -238,7 +245,7 @@ def test__fetch_json__RetriesOnceThenSucceeds(monkeypatch):
     def flaky(_url, _purpose):
         calls["n"] += 1
         if calls["n"] == 1:
-            raise RuntimeError("couldn't reach the service (HTTP Error 503: nope)")
+            raise FoodServiceError("busy", status=503, transient=True)
         return {"ok": True}
 
     monkeypatch.setattr(lookup_module, "_fetch_json_once", flaky)
@@ -255,12 +262,12 @@ def test__fetch_json__GivesUpAfterOneRetry(monkeypatch):
 
     def always_down(_url, _purpose):
         calls["n"] += 1
-        raise RuntimeError("couldn't reach the service (HTTP Error 503: nope)")
+        raise FoodServiceError("busy", status=503, transient=True)
 
     monkeypatch.setattr(lookup_module, "_fetch_json_once", always_down)
     monkeypatch.setattr(lookup_module, "_RETRY_DELAY_SECONDS", 0)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(FoodServiceError):
         lookup_module._fetch_json("http://x", "test")
     # Two attempts, not an unbounded stall in front of a type-ahead.
     assert calls["n"] == 2

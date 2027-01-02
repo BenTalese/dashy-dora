@@ -1,17 +1,20 @@
 import logging
 from dataclasses import dataclass
-from typing import Iterable, List
+from datetime import date
+from typing import Iterable, List, Sequence
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from dora_api.domain.entities.meal_plan import MealPlan
+from dora_api.domain.entities.meal_plan_entry import MealPlanEntry
 from dora_api.domain.entities.recipe import Recipe
 from dora_api.domain.entities.recipe_ingredient import RecipeIngredient
 from dora_api.domain.entities.stock_item import StockItem
 from dora_api.domain.stock_status import is_low_stock, is_missing
 from dora_api.domain.units import convert, normalise_unit
 from dora_api.features.app_settings.access import money_features_enabled
+from dora_api.features.app_settings.clock import household_today
 from dora_api.features.recipes._parse_recipe_from_text import name_beside_amount
 from dora_api.features.recipes.recipe_cost import estimate_cost_for_ingredients
 from dora_api.features.routers import MEAL_PLAN_ROUTER
@@ -96,6 +99,24 @@ def _in_unit(quantity: float, unit: str | None, target: str | None):
         return quantity
     converted = convert(quantity, unit, target)
     return _INCOMPATIBLE if converted is None else converted
+
+
+def entries_to_shop_for(
+    entries: Sequence[MealPlanEntry], today: date,
+) -> List[MealPlanEntry]:
+    """The entries whose ingredients are still needed. A past meal needs no
+    shopping, whether it was cooked or not, and the later days of a batch eat
+    what its one cook already made."""
+    cooked_batch_ids = {
+        e.cook_batch_id for e in entries
+        if e.cook_batch_id is not None and e.consumed_at is not None
+    }
+    return [
+        e for e in entries
+        if e.consumed_at is None
+        and e.scheduled_for >= today
+        and e.cook_batch_id not in cooked_batch_ids
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,12 +330,11 @@ class GetMealPlanIngredientsHandler:
         if not _Plan:
             return None
 
-        # Past entries already reduced the pool — they don't contribute to the
-        # forward-looking shopping list.
         _Demand = demand_by_recipe(
             (_Entry._recipe_id, _Entry.servings, _Entry.cook_batch_id)
-            for _Entry in _Plan.entries or []
-            if _Entry.consumed_at is None
+            for _Entry in entries_to_shop_for(
+                _Plan.entries or [], household_today(self.repository),
+            )
         )
 
         return summarise_demand(

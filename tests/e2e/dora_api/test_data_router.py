@@ -105,16 +105,8 @@ def test__get_backup__happy_path__returns_attachment_with_expected_sections(api)
         assert "id" in row
         assert row["id"]
 
-    # Volatile / cached data is intentionally excluded.
-    for excluded in (
-        "users",
-        "merchants",
-        "product_offers",
-        "product_historic_offers",
-        "stock_level_changes",
-        "notifications",
-        "app_settings",
-    ):
+    # Off unless picked.
+    for excluded in ("users", "user_llm_providers", "product_historic_offers", "app_settings"):
         assert excluded not in payload, f"{excluded} should not be in backup"
 
 
@@ -142,20 +134,6 @@ def test__library_backup__tampered_file__download_and_restore_refuse_and_mark_fa
 
     listed = requests.get(LIBRARY_URL).json()["items"]
     assert next(r for r in listed if r["backup_id"] == backup_id)["status"] == "failed"
-
-
-def test__backup__stores_and_parent_first_locations(api):
-    """FU-955: stores ride in the backup (a saved product needs its store),
-    and a location moved under a newer one is dumped after its parent."""
-    first_zone = requests.post(f"{API}/locations", json={"name": f"First {uuid.uuid4().hex[:6]}", "kind": "zone"}).json()["location_id"]
-    area = requests.post(f"{API}/locations", json={"name": f"Area {uuid.uuid4().hex[:6]}", "kind": "area", "parent_id": first_zone}).json()["location_id"]
-    later_zone = requests.post(f"{API}/locations", json={"name": f"Later {uuid.uuid4().hex[:6]}", "kind": "zone"}).json()["location_id"]
-    assert requests.patch(f"{API}/locations/{area}", json={"parent_id": later_zone}).status_code == 204
-
-    _, payload = _create_backup(["stock_locations", "stores"])
-    assert payload["stores"], "the seed has stores"
-    ids = [row["id"] for row in payload["stock_locations"]]
-    assert ids.index(later_zone) < ids.index(area)
 
 
 def test__get_backup__without_auth__is_unauthorized(api):
@@ -223,14 +201,8 @@ def test__restore_backup__roundtrip_all_skip_duplicates__no_changes(api):
     assert response.status_code == 200, response.text
     summary = response.json()
 
-    # No new rows; every section either skipped or stayed at zero (sub-tables
-    # like links/lines may still get re-inserted if their parents weren't
-    # detected as duplicates — but for an in-place re-import of a seed-only DB
-    # all detected sections must report zero "created").
-    for detected in ("stock_groups", "stock_levels", "stock_items"):
-        assert summary["created"][detected] == 0, (
-            f"{detected}: expected 0 created, got {summary['created'][detected]}"
-        )
+    assert sum(summary["created"].values()) == 0, summary["created"]
+    assert summary["warnings"] == []
 
 
 def test__restore_backup__partial_mode__restores_the_selected_row(api):
@@ -270,19 +242,6 @@ def test__restore_backup__partial_mode__restores_the_selected_row(api):
     assert len(restored.json()["items"]) == 1, restored.text
 
 
-def test__restore_backup__fk_policy_maps_name_only_live_sections_and_columns():
-    """Finalisation 18-R1 / D6 — the FK policy maps in `restore_shared`
-    (`HARD_FK_PULL_IN`, `SOFT_FK_NULLABLE`, `REQUIRED_FKS`, `CHILD_AUTO_INCLUDE`)
-    must only reference sections that are in `SECTIONS` and columns that exist
-    on their tables. `meal_plan_entries.meal_id` + the `meal_recipes` rows
-    outlived the meals→recipes rework for months; this pins the class, not
-    the instance. The module already asserts this at import — calling it
-    again here makes the failure a named test rather than a collection error."""
-    from dora_api.features.data.restore_backup import validate_fk_maps
-
-    validate_fk_maps()
-
-
 def test__backup_sections__catalogue_matches_restore_shared(api):
     """Finalisation 18-R2 / 18-R3 — the Backup page renders its section
     picker, restore tree and report from `GET /api/data/backup/sections`,
@@ -302,7 +261,7 @@ def test__backup_sections__catalogue_matches_restore_shared(api):
         assert row["category"] == s.category
         assert row["default_on"] is s.default_on
         assert row["sensitive"] is s.sensitive
-        assert row["pickable"] is (s.duplicate_key_fn is not None)
+        assert row["pickable"] is s.pickable
     # The two facts the stale SPA mirror got wrong.
     assert "barcodes" in by_key and "product_barcodes" not in by_key
     assert {"recipe_steps", "cuisines", "categories", "tools", "dietary_tags"} <= set(by_key)
@@ -633,6 +592,19 @@ def test__spreadsheet_import__csv_happy_path__creates_rows(api):
     summary = commit.json()["summary"]
     assert summary["created"] == 3
     assert summary["errors"] == 0
+
+
+def test__spreadsheet_import__windows_1252_csv__keeps_accents(api):
+    """Excel's plain "CSV" on Windows isn't UTF-8."""
+    name = f"Crème fraîche {uuid.uuid4().hex[:6]}"
+    upload_id = _stage_bytes(f"Item\n{name}\n".encode("cp1252"))
+    commit = requests.post(IMPORT_COMMIT_URL, json={
+        "upload_id": upload_id, "filename": "items.csv", "sheet": "items.csv",
+        "column_map": {"name": "Item"},
+    })
+    assert commit.status_code == 200, commit.text
+    found = requests.get(STOCK_ITEMS_URL, params={"filter": f"name:eq:{name}"}).json()["items"]
+    assert [i["name"] for i in found] == [name]
 
 
 def test__spreadsheet_import__bad_level_value__per_row_error(api):

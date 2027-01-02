@@ -74,6 +74,10 @@ assert body["demo"]["seeded"] is True and body["demo"]["recipe_created"] is True
 
 me = client.get("/api/auth/me").get_json()
 assert me["onboarding_completed_at"], me
+
+# Running the tour again offers no defaults: some may have been deleted since.
+assert client.post("/api/onboarding/restart", headers=headers).status_code in (200, 204)
+assert client.get("/api/onboarding/state").get_json()["first_user"] is False
 print("SMOKE_OK")
 '''
 
@@ -170,7 +174,7 @@ def _run_child(temp_db: Path, code: str, **extra_env: str) -> subprocess.Complet
         **extra_env,
     }
     # `DORA_DB_URL` outranks `DORA_DB_PATH` (see test_migrations._run_migration).
-    env.pop("DORA_DB_URL", None)
+    env["DORA_DB_URL"] = ""
     return subprocess.run(
         [sys.executable, "-c", code],
         cwd=str(_REPO_ROOT), env=env, capture_output=True, text=True, timeout=300,

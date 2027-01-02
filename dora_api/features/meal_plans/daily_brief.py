@@ -135,11 +135,10 @@ def format_shopping_line(shopping_alerts: Sequence[AlertDto]) -> str | None:
     return f"{count} {pluralize(count, 'shopping list')} due for a shop."
 
 
-def is_brief_hour(hour: int, brief_hour: int) -> bool:
-    """Trivial, but named so the job reads as intent and the boundary gets a
-    test. Lives here with the rest of the brief's policy; the job owns
-    delivery only."""
-    return hour == brief_hour
+def is_brief_time(hour: int, first_hour: int, last_hour: int) -> bool:
+    """Whether a run in this local hour may send the brief. Lives here with the
+    rest of the brief's policy; the job owns delivery only."""
+    return first_hour <= hour <= last_hour
 
 
 # ── Repo walk ────────────────────────────────────────────────────────

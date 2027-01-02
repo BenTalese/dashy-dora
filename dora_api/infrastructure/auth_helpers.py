@@ -5,7 +5,9 @@ All five new auth endpoints reuse this module:
   - Token generation, hashing, persistence, and constant-time lookup.
   - Anti-enumeration helpers (always pretend success on
     forgot-password / resend-verification).
-  - A tiny in-memory token-bucket rate limiter (per IP+route).
+  - A tiny in-memory token-bucket rate limiter (per IP+route), and the
+    growing wait that slows password guessing against one account.
+  - `run_in_background`, so a slow mail server never holds a request.
   - Public URL resolution so verification / reset links work for whatever
     deployment surface is in use — PWA on https://, a self-hosted desktop
     Electron app on file://-loaded code, or a mobile shell pointing at
@@ -22,12 +24,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
-import os
 import re
 import secrets
 import string
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 from uuid import UUID, uuid4
@@ -36,7 +38,7 @@ from flask import request
 from sqlalchemy import select
 from werkzeug.security import generate_password_hash
 
-from dora_api.app import db
+from dora_api.app import app, db
 from dora_api.domain.entities.auth_token import ALLOWED_PURPOSES, AuthToken
 
 
@@ -58,9 +60,9 @@ from dora_api.domain.entities.auth_token import ALLOWED_PURPOSES, AuthToken
 #     ceiling. Werkzeug's `generate_password_hash` uses scrypt/pbkdf2
 #     (not bcrypt), so there's no 72-byte silent-truncation trap.
 #   - Rate-limiting per identity/IP is enforced separately by
-#     `rate_limit("auth.login", max_per_minute=5)` per IP plus a per-username
-#     bucket (10 / 15 min) in `features/auth/login.py`
-#     (NIST §5.2.2 throttling).
+#     `rate_limit("auth.login", max_per_minute=5)` per IP plus a growing wait
+#     per account (`claim_password_guess`), both applied in
+#     `features/auth/login.py` (NIST §5.2.2 throttling).
 #
 # **No admin override.** The rules apply install-wide; making them
 # operator-toggleable defeats the compliance posture that motivated
@@ -239,21 +241,6 @@ def consume_token(token_id: UUID) -> None:
     db.session.commit()
 
 
-def revoke_tokens_for_user(user_id: UUID, purpose: str) -> None:
-    """Mark every still-live token of the given purpose consumed. Called
-    after a successful password reset so any unused reset links go cold.
-    """
-    table = db.metadata.tables["AuthToken"]
-    db.session.execute(
-        table.update().where(
-            table.c.user_id == user_id,
-            table.c.purpose == purpose,
-            table.c.consumed_at.is_(None),
-        ).values(consumed_at=datetime.now(timezone.utc))
-    )
-    db.session.commit()
-
-
 # ── Public URL resolution ──────────────────────────────────────────────
 
 _DEV_PUBLIC_URL = "http://localhost:5174"
@@ -338,14 +325,14 @@ def _bucket_key(scope: str, subject: str | None = None) -> tuple[str, str]:
     limit is per-identity across a household on a shared IP. Otherwise
     we fall back to the request's remote address for pre-auth surfaces
     (login, register, verify)."""
-    if subject:
-        return (scope, subject)
-    ip = "anon"
+    return (scope, subject or _client_address())
+
+
+def _client_address() -> str:
     try:
-        ip = request.remote_addr or "anon"
+        return request.remote_addr or "anon"
     except RuntimeError:
-        pass
-    return (scope, ip)
+        return "anon"
 
 
 def rate_limit(
@@ -365,10 +352,7 @@ def rate_limit(
 
     `window_seconds` widens the sliding window (default one minute, so
     `max_per_minute` keeps its literal meaning for every existing caller).
-    A wider window lets a caller express "10 per 15 minutes" — used by the
-    per-username login bucket, which must not depend on the client IP
-    being trustworthy (a forged/misproxied `X-Forwarded-For` rotates the
-    IP bucket freely).
+    A wider window lets a caller express "10 per 15 minutes".
     """
     key = _bucket_key(scope, subject)
     now = time.monotonic()
@@ -418,14 +402,55 @@ def rate_limit_remaining_seconds(
         return max(0, int(window_seconds - (now - bucket[0])) + 1)
 
 
-def rate_limit_reset(scope: str, subject: str | None = None) -> None:
-    """Drop one bucket. Used after a *successful* login so the per-username
-    failure budget only ever counts attempts that didn't prove the password
-    (an attacker can't trigger this without already knowing it)."""
-    key = _bucket_key(scope, subject)
+# ── Password guessing against one account ──────────────────────────────
+
+_GUESS_WINDOW_SECONDS = 15 * 60.0
+_FREE_GUESSES = 10
+_LONGEST_GUESS_WAIT_SECONDS = 30.0
+_guesses: dict[str, deque[float]] = {}
+# (account, address) pairs that have signed in since this process started.
+_known_addresses: set[tuple[str, str]] = set()
+
+
+def claim_password_guess(account: str) -> int:
+    """Seconds this caller must wait before a password is checked for
+    `account`, or 0, which also counts the check as a guess.
+
+    The per-address limit does nothing against someone guessing from many
+    addresses, so failures are counted per account too: after `_FREE_GUESSES`
+    in the window, one password is checked at a time with a wait that doubles
+    up to `_LONGEST_GUESS_WAIT_SECONDS`. A refused call says nothing about the
+    password it carried.
+
+    Nobody is locked out for good, and an address that has already signed in to
+    the account skips the wait (the per-address limit still applies). The one
+    case left: while somebody keeps guessing, its owner may have to retry a few
+    times from an address Dora hasn't seen since it last started."""
+    now = time.monotonic()
     with _buckets_lock:
-        _buckets.pop(key, None)
-        _bucket_windows.pop(key, None)
+        if (account, _client_address()) in _known_addresses:
+            return 0
+        cutoff = now - _GUESS_WINDOW_SECONDS
+        for stale in [a for a, times in _guesses.items() if times[-1] < cutoff]:
+            del _guesses[stale]
+        times = _guesses.setdefault(account, deque())
+        while times and times[0] < cutoff:
+            times.popleft()
+        over = len(times) - _FREE_GUESSES
+        if over >= 0:
+            wait = min(2.0 ** min(over, 10), _LONGEST_GUESS_WAIT_SECONDS)
+            remaining = times[-1] + wait - now
+            if remaining > 0:
+                return int(remaining) + 1
+        times.append(now)
+        return 0
+
+
+def note_login_success(account: str) -> None:
+    """Forget the account's guesses and remember the address."""
+    with _buckets_lock:
+        _guesses.pop(account, None)
+        _known_addresses.add((account, _client_address()))
 
 
 # ── Helpers used across endpoints ──────────────────────────────────────
@@ -435,6 +460,23 @@ def normalise_email(value: str | None) -> str | None:
 
 
 _LOGGER = logging.getLogger(__name__)
+
+# Two threads: one mail stuck on a dead server doesn't hold up the next.
+_background = ThreadPoolExecutor(max_workers=2, thread_name_prefix="auth-mail")
+
+
+def run_in_background(task, *args, **kwargs) -> None:
+    """Run `task` after the response, in its own app context and session. For
+    mail, and for the public routes whose timing would otherwise say whether an
+    address has an account."""
+    def _run() -> None:
+        with app.app_context():
+            try:
+                task(*args, **kwargs)
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("background auth task failed")
+
+    _background.submit(_run)
 
 
 def try_send(send_fn, *args, **kwargs) -> None:
@@ -469,8 +511,8 @@ __all__ = [
     "is_valid_email", "normalise_email",
     "VERIFY_EMAIL_TTL", "RESET_PASSWORD_TTL",
     "issue_token", "find_active_token", "consume_token",
-    "revoke_tokens_for_user",
     "public_base_url", "configured_public_url", "can_mail_links", "spa_deep_link", "build_verify_url", "build_reset_url",
-    "rate_limit", "rate_limit_remaining_seconds", "rate_limit_reset",
-    "try_send", "try_send_link_mail",
+    "rate_limit", "rate_limit_remaining_seconds",
+    "claim_password_guess", "note_login_success",
+    "run_in_background", "try_send", "try_send_link_mail",
 ]

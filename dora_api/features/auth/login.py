@@ -17,7 +17,8 @@ from dora_api.domain.entities.audit_event import SEVERITY_AUDIT, SEVERITY_WARN
 from dora_api.infrastructure.api_response import ok, unauthorized
 from dora_api.infrastructure.audit import emit as audit_emit
 from dora_api.infrastructure.auth_helpers import (
-    hash_password, rate_limit, rate_limit_remaining_seconds, rate_limit_reset,
+    claim_password_guess, hash_password, note_login_success, rate_limit,
+    rate_limit_remaining_seconds,
 )
 from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.utils import get_request_body
@@ -29,16 +30,10 @@ from dora_api.infrastructure.api_response import too_many_requests
 
 _LOGGER = logging.getLogger(__name__)
 
-# Per-IP burst limit (pre-existing) plus a per-username limit that does NOT
-# depend on the client IP — behind a misconfigured proxy, or with a forged
-# `X-Forwarded-For` sent straight to the API port, the IP bucket rotates
-# freely, so the username bucket is what actually caps password guessing
-# against one account (NIST SP 800-63B §5.2.2 throttling).
+# Per-address burst limit. Guessing one account from many addresses is slowed
+# separately, by `claim_password_guess`.
 _LOGIN_IP_SCOPE = "auth.login"
 _LOGIN_IP_MAX_PER_MINUTE = 5
-_LOGIN_USER_SCOPE = "auth.login.user"
-_LOGIN_USER_MAX = 10
-_LOGIN_USER_WINDOW_SECONDS = 15 * 60
 
 # Verified against on the unknown-username path so a miss costs the same
 # scrypt work as a wrong password — otherwise response timing reveals which
@@ -89,22 +84,13 @@ def login():
             rate_limit_remaining_seconds(_LOGIN_IP_SCOPE, _LOGIN_IP_MAX_PER_MINUTE)
         )
     _Request: LoginRequest = get_request_body()
-    _UserSubject = _Request.username.strip().lower()
-    # The per-username bucket counts guesses, not a lockout: when it is
-    # exhausted the password is still verified and a correct one is admitted,
-    # so an attacker spraying someone's username can't lock them out — only
-    # wrong passwords are refused early.
-    _UserBudgetExhausted = not rate_limit(
-        _LOGIN_USER_SCOPE, _LOGIN_USER_MAX, subject=_UserSubject,
-        window_seconds=_LOGIN_USER_WINDOW_SECONDS,
-    )
-    _Handler = LoginHandler(SqlAlchemyRepository())
-    _Response = _Handler.handle(_Request)
-    if _UserBudgetExhausted and _Response.user is None:
-        return too_many_requests(rate_limit_remaining_seconds(
-            _LOGIN_USER_SCOPE, _LOGIN_USER_MAX, subject=_UserSubject,
-            window_seconds=_LOGIN_USER_WINDOW_SECONDS,
-        ))
+    # Before the password is looked at, so a refusal never says whether the
+    # guess was right. Counted for unknown usernames too, for the same reason.
+    _Account = _Request.username.strip().lower()
+    _Wait = claim_password_guess(_Account)
+    if _Wait:
+        return too_many_requests(_Wait)
+    _Response = LoginHandler(SqlAlchemyRepository()).handle(_Request)
 
     if _Response.deactivated:
         _LOGGER.warning("Login refused for deactivated account '%s'", _Request.username)
@@ -127,8 +113,7 @@ def login():
         # Intentionally generic so we don't leak whether the user exists.
         return unauthorized("Invalid username or password.")
 
-    # Proven password → the per-username budget only tracks failed guesses.
-    rate_limit_reset(_LOGIN_USER_SCOPE, subject=_UserSubject)
+    note_login_success(_Account)
     session.clear()
     session[SESSION_USER_ID_KEY] = str(_Response.user.id)
     # Snapshot the user's current password_changed_at into the session so

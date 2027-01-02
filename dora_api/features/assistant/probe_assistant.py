@@ -84,6 +84,7 @@ _LOGGER = logging.getLogger(__name__)
 _PROBE_TIMEOUT_SECONDS = 8
 _PROBES_PER_MINUTE = 10
 _RATE_SCOPE = "assistant.probe"
+_COULD_NOT_REACH = "Couldn't reach the provider with these settings."
 
 
 class ProbeAssistantRequest(BaseModel):
@@ -210,7 +211,8 @@ class ProbeAssistantHandler:
         try:
             models = client.list_models() if provider == "ollama" else None
         except LlmUnavailable as exc:
-            return ProbeAssistantResponse(available=False, reason=str(exc))
+            _LOGGER.info("Assistant probe failed: %s", exc)
+            return ProbeAssistantResponse(available=False, reason=_COULD_NOT_REACH)
 
         # `is_available()` does its own quick probe for paid providers
         # (a /models call or a 1-token POST); a failure surfaces as
@@ -218,7 +220,7 @@ class ProbeAssistantHandler:
         if not client.is_available():
             return ProbeAssistantResponse(
                 available=False,
-                reason="Couldn't reach the provider with these settings.",
+                reason=_COULD_NOT_REACH,
             )
 
         return ProbeAssistantResponse(available=True, models=models)

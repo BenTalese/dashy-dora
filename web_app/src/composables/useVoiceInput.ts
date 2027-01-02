@@ -94,6 +94,17 @@ export type UseVoiceInputOptions = {
 const RESTART_DEFER_MAX_MS = 10_000;
 const RESTART_DEFER_POLL_MS = 150;
 
+/** Errors that asking again won't fix: the mic is blocked or missing. */
+const FATAL_ERRORS = new Set([
+    'not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported',
+]);
+/** A session that ends sooner than this, hearing nothing, counts as failed.
+ *  Silence takes the browser several seconds to call. */
+const QUICK_END_MS = 1000;
+/** Failed sessions in a row before continuous mode gives up. */
+const MAX_FAILED_SESSIONS = 5;
+const RETRY_BASE_MS = 250;
+
 // ── Server recognizer (FU-788) ───────────────────────────────────────────
 const sttApi = new SttApiService();
 let sttStatusPromise: Promise<SttStatus> | null = null;
@@ -104,7 +115,11 @@ export function serverSttStatus(refresh = false): Promise<SttStatus> {
     if (refresh || !sttStatusPromise) {
         sttStatusPromise = sttApi.getStatusAsync()
             .then((r) => r.status)
-            .catch(() => 'unavailable' as const);
+            .catch(() => {
+                // Not known yet: the next use asks again.
+                sttStatusPromise = null;
+                return 'unavailable' as const;
+            });
     }
     return sttStatusPromise;
 }
@@ -165,7 +180,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
 
     /** Poll `deferRestartWhile` until it clears, then restart the recognizer.
      *  Gives up (and restarts anyway) after RESTART_DEFER_MAX_MS. */
-    function deferredRestart(r: SpeechRecognitionLike, waitedMs = 0) {
+    function deferredRestart(r: SpeechRecognitionLike, waitedMs = 0, delayMs = RESTART_DEFER_POLL_MS) {
         clearRestartTimer();
         restartTimer = setTimeout(() => {
             restartTimer = null;
@@ -175,17 +190,44 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
                 intentionalStop = false;
                 return;
             }
-            const next = waitedMs + RESTART_DEFER_POLL_MS;
+            const next = waitedMs + delayMs;
             if (options.deferRestartWhile?.() && next < RESTART_DEFER_MAX_MS) {
                 deferredRestart(r, next);
                 return;
             }
-            try {
-                r.start();
-            } catch {
-                listening.value = false;
-            }
-        }, RESTART_DEFER_POLL_MS);
+            restart(r);
+        }, delayMs);
+    }
+
+    let sessionStartedAt = 0;
+    let heardThisSession = false;
+    let sessionFailed = false;
+    let failedSessions = 0;
+
+    function startSession(r: SpeechRecognitionLike) {
+        r.start();
+        sessionStartedAt = Date.now();
+        heardThisSession = false;
+        sessionFailed = false;
+    }
+
+    function restart(r: SpeechRecognitionLike) {
+        try {
+            startSession(r);
+        } catch {
+            // Some browsers throw when start() comes too soon after the end.
+            retryAfterFailure(r);
+        }
+    }
+
+    function retryAfterFailure(r: SpeechRecognitionLike) {
+        failedSessions++;
+        if (failedSessions >= MAX_FAILED_SESSIONS) {
+            error.value ??= 'failed';
+            listening.value = false;
+            return;
+        }
+        deferredRestart(r, 0, RETRY_BASE_MS * 2 ** (failedSessions - 1));
     }
 
     function buildRecognition(): SpeechRecognitionLike | null {
@@ -195,6 +237,9 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
         r.interimResults = true;
         r.lang = lang;
         r.onresult = (event) => {
+            heardThisSession = true;
+            failedSessions = 0;
+            error.value = null;
             // Walk the results: emit interim text for the live caption,
             // and fire `onFinal` per final result. Web Speech delivers
             // a cumulative result list across the session, so start at
@@ -222,9 +267,17 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
             }
         };
         r.onend = () => {
+            // Stopped and started again: this is the old session closing.
+            if (recognition !== r) return;
             // In continuous mode the browser may stop after a long
             // silence. Restart unless the user asked to stop.
             if (continuous && !intentionalStop && listening.value) {
+                const endedAtOnce = !heardThisSession && Date.now() - sessionStartedAt < QUICK_END_MS;
+                if (sessionFailed || endedAtOnce) {
+                    retryAfterFailure(r);
+                    return;
+                }
+                failedSessions = 0;
                 if (options.deferRestartWhile?.()) {
                     // Dora is mid-utterance — wait her out, then restart.
                     // Keeps the mic closed only across the moment that would
@@ -232,20 +285,21 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
                     deferredRestart(r);
                     return;
                 }
-                try {
-                    r.start();
-                    return;
-                } catch {
-                    // Some browsers throw when start() is called too
-                    // quickly after stop; fall through to "stopped".
-                }
+                restart(r);
+                return;
             }
             listening.value = false;
             intentionalStop = false;
         };
         r.onerror = (e) => {
-            error.value = e.error ?? 'unknown';
-            listening.value = false;
+            if (recognition !== r) return;
+            const code = e.error ?? 'unknown';
+            // Hands-free stays on through silence and passing faults; `onend`
+            // follows and listens again.
+            if (continuous && code === 'no-speech') return;
+            sessionFailed = true;
+            error.value = code;
+            if (!continuous || FATAL_ERRORS.has(code)) listening.value = false;
         };
         return r;
     }
@@ -387,17 +441,18 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
         error.value = null;
         transcript.value = '';
         intentionalStop = false;
+        failedSessions = 0;
         recognition = buildRecognition();
         if (!recognition) return;
         try {
-            recognition.start();
+            startSession(recognition);
             listening.value = true;
         } catch (e) {
             // Most commonly "InvalidStateError" — a prior session
             // hadn't fully torn down. Wait a tick and retry once.
             setTimeout(() => {
                 try {
-                    recognition?.start();
+                    if (recognition) startSession(recognition);
                     listening.value = true;
                 } catch {
                     error.value = e instanceof Error ? e.message : 'failed';

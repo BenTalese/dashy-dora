@@ -30,7 +30,6 @@ container volumes / NAS mounts work with a single admin toggle.
 import hashlib
 import json
 import logging
-import os
 from dataclasses import replace, asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -38,7 +37,6 @@ from uuid import UUID, uuid4
 
 from flask import Response, request, send_file
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 
 from dora_api.persistence.aware import as_utc
 from dora_api.domain.entities.backup import (
@@ -49,6 +47,8 @@ from dora_api.domain.entities.backup import (
 )
 from dora_api.domain.entities.user import User
 from dora_api.features.app_settings.access import get_or_create_app_setting
+from dora_api.features.app_settings.clock import household_timezone
+from dora_api.features.app_settings.household_date import household_date
 from dora_api.features.auth.admin_gate import require_admin
 from dora_api.features.data.backup import (
     GetBackupHandler,
@@ -141,11 +141,15 @@ def _backups_dir() -> Path:
     return DORA_CONFIG.get_backups_dir(settings.backup_storage_path or None)
 
 
+def _file_date(instant: datetime) -> str:
+    return household_date(instant, household_timezone(SqlAlchemyRepository())).isoformat()
+
+
 def _storage_path_for(backup_id: UUID, exported_at: datetime) -> Path:
     """Filename shape: `<date>-<id-prefix>.json`. Date first so `ls` and
     `find` naturally sort chronological; short id suffix disambiguates
     same-day backups without exposing the whole UUID in the filename."""
-    date_str = exported_at.date().isoformat()
+    date_str = _file_date(exported_at)
     id_prefix = str(backup_id).split("-", 1)[0]
     return _backups_dir() / f"dora-backup-{date_str}-{id_prefix}.json"
 
@@ -305,15 +309,14 @@ def list_backups():
     # The same `page` / `limit` / `sort` grammar every other list takes
     # (finalisation 18-R21 — this route parsed `page`/`size` by hand and
     # sorted the whole table in Python). Newest first unless asked otherwise.
+    repository = SqlAlchemyRepository()
     try:
         options = parse_query_options(request.args)
+        if options.sort is None:
+            options = replace(options, sort=SortClause(field="created_at", direction="desc"))
+        page = repository.get(Backup).paginate(options, lambda row: row, field_map=_FIELD_MAP)
     except InvalidQueryParameter as exc:
         return bad_request(str(exc))
-    if options.sort is None:
-        options = replace(options, sort=SortClause(field="created_at", direction="desc"))
-
-    repository = SqlAlchemyRepository()
-    page = repository.get(Backup).paginate(options, lambda row: row, field_map=_FIELD_MAP)
     page_rows: list[Backup] = list(page.items)
 
     # Usernames for the visible page, through the repository.
@@ -344,7 +347,7 @@ def download_backup(backup_id: UUID):
     if mismatch is not None:
         return mismatch
 
-    filename = f"dora-backup-{row.created_at.date().isoformat()}.json"
+    filename = f"dora-backup-{_file_date(row.created_at)}.json"
     return send_file(
         path,
         mimetype="application/json",

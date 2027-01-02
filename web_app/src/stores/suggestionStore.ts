@@ -22,18 +22,25 @@ export const useSuggestionStore = defineStore('suggestion', () => {
         () => suggestions.value.filter((s) => s.severity === 'high').length,
     );
 
+    // Only the newest request may write; a dismissal counts as one, so a list
+    // read before it can't bring the suggestion back.
+    let latestRequestId = 0;
+
     async function refreshAsync(): Promise<void> {
+        const requestId = ++latestRequestId;
         loading.value = true;
         try {
             const result = await api.listAsync();
+            if (requestId !== latestRequestId) return;
             suggestions.value = result.suggestions;
             lastLoadedAt.value = Date.now();
         } catch {
+            if (requestId !== latestRequestId) return;
             // Endpoint may not exist on older backends — degrade silently
             // so the bubble badge / dashboard card just stay hidden.
             suggestions.value = [];
         } finally {
-            loading.value = false;
+            if (requestId === latestRequestId) loading.value = false;
         }
     }
 
@@ -41,6 +48,8 @@ export const useSuggestionStore = defineStore('suggestion', () => {
      *  server-side dismiss/snooze succeeds, so the UI updates without a
      *  full refetch. */
     function removeLocal(kind: string, dedupKey: string) {
+        latestRequestId += 1;
+        loading.value = false;
         suggestions.value = suggestions.value.filter(
             (s) => !(s.kind === kind && s.dedup_key === dedupKey),
         );
@@ -66,6 +75,14 @@ export const useSuggestionStore = defineStore('suggestion', () => {
         removeLocal(suggestion.kind, suggestion.dedup_key);
     }
 
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        latestRequestId += 1;
+        suggestions.value = [];
+        loading.value = false;
+        lastLoadedAt.value = null;
+    };
+
     return {
         suggestions: readonly(suggestions),
         loading: readonly(loading),
@@ -75,6 +92,7 @@ export const useSuggestionStore = defineStore('suggestion', () => {
         refreshAsync,
         dismissAsync,
         snoozeAsync,
+        reset,
     };
 });
 

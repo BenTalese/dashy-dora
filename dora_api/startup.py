@@ -1,5 +1,4 @@
 import logging
-import os
 from pathlib import Path
 
 from dotenv import find_dotenv, load_dotenv
@@ -10,7 +9,6 @@ _LOGGER = logging.getLogger(__name__)
 # os.environ at import time. Real shell/Docker env vars still win (override=False).
 load_dotenv(find_dotenv(), override=False)
 
-from apscheduler.schedulers.background import BackgroundScheduler
 from flask_cors import CORS
 from flask_migrate import upgrade
 from werkzeug.exceptions import HTTPException
@@ -20,7 +18,7 @@ from dora_api.infrastructure.api_response import internal_server_error
 from dora_api.infrastructure.configuration_manager import DORA_CONFIG
 from dora_api.infrastructure.logging_setup import configure_logging
 from dora_api.infrastructure.middleware import MIDDLEWARE
-from dora_api.infrastructure.profile import is_test
+from dora_api.infrastructure.profile import is_production, is_test
 from dora_api.infrastructure.utils import get_attributes_ending_with, import_feature_modules
 
 # FU-977 (5): walk the feature packages through the import guard BEFORE the
@@ -29,7 +27,7 @@ from dora_api.infrastructure.utils import get_attributes_ending_with, import_fea
 # line instead of surfacing as a bare traceback from `dora_api/jobs.py`.
 import_feature_modules("dora_api.features")
 
-from dora_api.jobs import register_jobs  # noqa: E402 - after the guarded walk above
+from dora_api.jobs import start_scheduler  # noqa: E402 - after the guarded walk above
 from dora_api.persistence.seed import seed_dev_data  # noqa: E402
 from dora_api.persistence.seed_dense import seed_dense_data  # noqa: E402
 from dora_api.persistence.seed_showcase import reset_showcase  # noqa: E402
@@ -46,8 +44,7 @@ def bootstrap(is_test_env: bool = False):
     hands `app` to gunicorn. The e2e suite calls it via `startup(is_test_env
     =True)`, exercising the same setup path.
 
-    Runs CORS wiring, legacy-path migrations, DB init/upgrade, logging,
-    router registration, and — outside tests — the background scheduler.
+    Runs CORS wiring, DB init/upgrade, logging, router registration, and — outside tests — the background scheduler.
     """
     # D3: refuse to boot in production when required env vars are
     # missing. No-op in dev/test. Runs before *anything* else so the
@@ -75,18 +72,6 @@ def bootstrap(is_test_env: bool = False):
         }},
     )
 
-    # D2: legacy-path migrations run *before* init_db so a relocated
-    # DB file is in its new home by the time SQLAlchemy opens it.
-    # the legacy-DB migration is a SQLite-only file move; skip it
-    # when running on Postgres (no file to relocate).
-    from dora_api.infrastructure.path_migration import (
-        migrate_legacy_db, migrate_legacy_uploads,
-    )
-    _db_url = DORA_CONFIG.get_db_connection_string()
-    if _db_url.startswith("sqlite:///"):
-        migrate_legacy_db(Path(_db_url.removeprefix("sqlite:///")))
-    migrate_legacy_uploads(DORA_CONFIG.get_uploads_dir())
-
     init_db(is_test_env)
     _warn_on_schema_drift()
     configure_logging(
@@ -109,9 +94,7 @@ def bootstrap(is_test_env: bool = False):
         # Tests skip the scheduler entirely — they don't run long enough to
         # trip it, and we don't want a background thread surviving the test
         # session. The job table is `dora_api/jobs.py`.
-        scheduler = BackgroundScheduler()
-        register_jobs(scheduler)
-        scheduler.start()
+        start_scheduler()
 
 
 def startup(is_test_env: bool = False):
@@ -150,7 +133,26 @@ def _seed_local_product_search_url():
     repository.save_changes()
 
 
+def _require_test_database() -> None:
+    """The test start-up drops every table, so it only runs on a database whose
+    own name says it is a test one."""
+    with app.app_context():
+        url = db.engine.url
+    name = Path(url.database or "").name
+    if url.get_backend_name() == "sqlite" and name in ("", ":memory:"):
+        return
+    if "test" not in name.lower():
+        raise RuntimeError(
+            f"Refusing to run the test start-up on {name!r}: it drops every table, and "
+            "that name has no 'test' in it. Set DORA_DB_PATH or DORA_DB_URL to a test "
+            "database before importing dora_api."
+        )
+
+
 def init_db(is_test_env: bool):
+    if is_test_env:
+        _require_test_database()
+
     # Demo / sellable-showcase mode (FU-392) takes precedence over the
     # normal seed/upgrade decision. It seeds the curated showcase dataset
     # destructively in ANY profile (dev or prod) — the demo install is
@@ -218,7 +220,9 @@ def init_db(is_test_env: bool):
             )
             return
 
-        if DORA_CONFIG.is_debug_mode_enabled():
+        # The profile decides, not the debug flag alone: DORA_DEBUG=true on a
+        # production install must still run its migrations.
+        if DORA_CONFIG.is_debug_mode_enabled() and not is_production():
             # Create any missing tables for local dev, but never drop existing data.
             # Set DORA_ALLOW_DESTRUCTIVE=true to wipe and re-seed (dev only).
             db.create_all()

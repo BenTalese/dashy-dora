@@ -10,7 +10,6 @@ import type {
 import type { PantryBeliefsResponse } from 'src/models/pantryBelief';
 import type { PlannedDemandResponse } from 'src/models/plannedDemand';
 import type { StockItemPriceHistory } from './priceHistoryApiService';
-import type { CreatedResponse } from './axiosHttpClient';
 import AxiosHttpClient from './axiosHttpClient';
 import { createQueryString, fetchAllPages, FilterOperator, type Page } from './queryStringBuilder';
 
@@ -41,8 +40,8 @@ export default class StockItemApiService {
         this.httpClient = new AxiosHttpClient();
     }
 
-    createAsync = async (stockItemToCreate: CreateStockItemCommand): Promise<CreatedResponse> =>
-        await this.httpClient.post<CreatedResponse>('/stock-items', stockItemToCreate);
+    createAsync = async (stockItemToCreate: CreateStockItemCommand): Promise<StockItem> =>
+        await this.httpClient.post<StockItem>('/stock-items', stockItemToCreate);
 
     deleteAsync = async (stockItemID: string): Promise<void> =>
         await this.httpClient.delete(`/stock-items/${stockItemID}`);

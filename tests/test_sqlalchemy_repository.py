@@ -29,9 +29,9 @@ _ISOLATION_DIR = Path(tempfile.mkdtemp(prefix="dora-repo-tests-"))
 os.environ["DORA_DB_PATH"] = str(_ISOLATION_DIR / "never-opened.db")
 os.environ["DORA_DB_URL"] = f"sqlite:///{(_ISOLATION_DIR / 'never-opened.db').as_posix()}"
 
-from datetime import datetime  # noqa: E402
+from datetime import date, datetime  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
-from uuid import UUID  # noqa: E402
+from uuid import UUID, uuid4  # noqa: E402
 
 import pytest  # noqa: E402
 from sqlalchemy import create_engine  # noqa: E402
@@ -39,6 +39,11 @@ from sqlalchemy import inspect as sa_inspect  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 import dora_api.persistence.sqlalchemy_repository as repo_module  # noqa: E402
+from dora_api.domain.entities.meal_plan import MealPlan  # noqa: E402
+from dora_api.domain.entities.meal_plan_entry import MealPlanEntry  # noqa: E402
+from dora_api.domain.entities.recipe import Recipe  # noqa: E402
+from dora_api.domain.entities.recipe_ingredient import \
+    RecipeIngredient  # noqa: E402
 from dora_api.domain.entities.stock_item import StockItem  # noqa: E402
 from dora_api.domain.entities.stock_level import StockLevel  # noqa: E402
 from dora_api.domain.entities.stock_location import StockLocation  # noqa: E402
@@ -538,3 +543,61 @@ def test__count__no_condition__returns_all_rows(repo):
 
 def test__count__with_condition__returns_filtered_row_count(repo):
     assert repo.get(StockLocation).count(_KIND.eq("area")) == 2
+
+
+# ── Included collections keep the relationship's own order ─────────────────
+
+def _recipe(name: str, sequences: list[int]) -> Recipe:
+    return Recipe(
+        available_meals=0, category=None, cook_time_minutes=None, cuisine=None,
+        difficulty=None, image=None, instructions=None, is_favourite=False,
+        last_made_on=None, name=name, prep_time_minutes=None, recipe_collection=None,
+        servings=2, source=None, time_of_day=None, version_group_id=None, kcal=None,
+        steps_mode="structured", created_at=datetime(2026, 1, 1), id=uuid4(),
+        ingredients=[
+            RecipeIngredient(
+                notes=None, quantity=None, stock_item=None, unit=None,
+                raw_text=f"{name} {n}", sequence=n, id=uuid4(),
+            )
+            for n in sequences
+        ],
+    )
+
+
+def test__include__OrderedCollection__LoadsInOrderAndTheParentOrderStillWins(repo):
+    # Flushed one at a time so the rows are stored out of sequence.
+    soup, bread = _recipe("Soup", []), _recipe("Bread", [])
+    entries = [
+        MealPlanEntry(recipe=recipe, scheduled_for=date(2026, 1, 5), servings=2,
+                      slot="Dinner", id=uuid4())
+        for recipe in (soup, bread)
+    ]
+    repo.session.add(MealPlan(
+        name="Week", start_date=date(2026, 1, 5),
+        entries=entries, id=uuid4(),
+    ))
+    for recipe in (soup, bread):
+        for ingredient in _recipe(recipe.name, [2, 0, 1]).ingredients:
+            recipe.ingredients.append(ingredient)
+            repo.session.flush()
+    in_order = {
+        "Soup": ["Soup 0", "Soup 1", "Soup 2"], "Bread": ["Bread 0", "Bread 1", "Bread 2"],
+    }
+
+    def _lines(recipes) -> dict:
+        return {r.name: [i.raw_text for i in r.ingredients] for r in recipes}
+
+    repo.session.expunge_all()
+    assert _lines(repo.get(Recipe).include("ingredients").all()) == in_order
+
+    repo.session.expunge_all()
+    page = repo.get(Recipe).include("ingredients").paginate(
+        _options(sort=SortClause(field="name", direction="desc")), lambda r: r)
+    assert [r.name for r in page.items] == ["Soup", "Bread"]
+    assert _lines(page.items) == in_order
+
+    repo.session.expunge_all()
+    plan = (
+        repo.get(MealPlan).include("entries").then_include("recipe").then_include("ingredients").one()
+    )
+    assert _lines(e.recipe for e in plan.entries) == in_order

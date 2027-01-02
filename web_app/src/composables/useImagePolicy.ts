@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import HealthApiService, { invalidateHealthInfo } from 'src/services/api/healthApiService';
+import { createHealthSetting } from 'src/composables/createSettingLoader';
 
 // install-wide image compression policy. Every upload site
 // funnels through `processImageFile`, which reads these values so
@@ -32,32 +32,16 @@ const DEFAULTS: ImagePolicy = {
 };
 
 const policy = ref<ImagePolicy>({ ...DEFAULTS });
-const loaded = ref(false);
-let inflight: Promise<void> | null = null;
 
-function load(): Promise<void> {
-    if (!inflight) {
-        inflight = new HealthApiService()
-            .getInfoAsync()
-            .then((info) => {
-                const server = info.image_policy;
-                if (!server) return;
-                // Clamp to the same range the backend enforces so a
-                // malformed value doesn't blow the canvas encode.
-                const q = clamp(server.quality, 30, 100) / 100;
-                const dim = clamp(server.max_dimension, 512, 8192);
-                policy.value = { quality: q, maxLongEdge: dim };
-            })
-            .catch(() => {
-                // Health probe failure ⇒ keep the defaults. The
-                // upload path still works; no user-visible break.
-            })
-            .finally(() => {
-                loaded.value = true;
-            });
-    }
-    return inflight;
-}
+const setting = createHealthSetting((info) => {
+    const server = info.image_policy;
+    if (!server) return;
+    // Clamp to the same range the backend enforces so a
+    // malformed value doesn't blow the canvas encode.
+    const q = clamp(server.quality, 30, 100) / 100;
+    const dim = clamp(server.max_dimension, 512, 8192);
+    policy.value = { quality: q, maxLongEdge: dim };
+});
 
 function clamp(value: number, lo: number, hi: number): number {
     if (!Number.isFinite(value)) return lo;
@@ -74,13 +58,10 @@ export function currentImagePolicy(): ImagePolicy {
  *  after saving a new value so subsequent uploads pick it up without
  *  a full page reload. */
 export function refreshImagePolicy(): Promise<void> {
-    loaded.value = false;
-    inflight = null;
-    invalidateHealthInfo();
-    return load();
+    return setting.refresh();
 }
 
 export function useImagePolicy() {
-    void load();
-    return { imagePolicy: policy, imagePolicyLoaded: loaded, refreshImagePolicy };
+    void setting.load();
+    return { imagePolicy: policy, imagePolicyLoaded: setting.loaded, refreshImagePolicy };
 }

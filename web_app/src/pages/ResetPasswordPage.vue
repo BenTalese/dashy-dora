@@ -64,8 +64,7 @@
     import { computed, ref } from 'vue';
     import { useRoute } from 'vue-router';
     import AuthApiService, { } from 'src/services/api/authApiService';
-    import { NormalisedApiError } from 'src/services/api/axiosHttpClient';
-    import { isAlreadyNotified } from 'src/services/errorHandling/apiErrorHandler';
+    import { extractFieldErrors, isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
 
     const $q = useQuasar();
     const route = useRoute();
@@ -85,23 +84,15 @@
             await api.resetPasswordAsync(token.value, password.value);
             done.value = true;
         } catch (err) {
-            if (err instanceof NormalisedApiError) {
-                const fieldMsg =
-                    (err.details?.errors as Record<string, string[]> | undefined)?.['new_password']?.[0];
-                if (fieldMsg) {
-                    fieldError.value = fieldMsg;
-                } else {
-                    if (!isAlreadyNotified(err)) {
-                        $q.notify({
-                            type: 'negative',
-                            message: err.message || 'Reset failed.',
-                        });
-                    }
-                }
-            } else {
-                if (!isAlreadyNotified(err)) {
-                    $q.notify({ type: 'negative', message: String(err) });
-                }
+            const passwordError = extractFieldErrors(err).fieldErrors.new_password;
+            if (passwordError) {
+                fieldError.value = passwordError;
+            } else if (!isAlreadyNotified(err)) {
+                $q.notify({
+                    type: 'negative',
+                    message: "Couldn't reset your password.",
+                    caption: toastCaption(err),
+                });
             }
         } finally {
             submitting.value = false;

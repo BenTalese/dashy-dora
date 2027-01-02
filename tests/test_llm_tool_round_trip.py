@@ -94,13 +94,13 @@ def test__is_provider_down__4xx_is_not_an_outage_but_5xx_and_transport_are():
 def test__chat__a_400_does_not_cache_the_provider_as_unavailable():
     llm_client._availability.clear()
     client = AnthropicClient(api_key="k", model="m")
-    with patch("dora_api.infrastructure.llm.anthropic_client.urlopen",
+    with patch("dora_api.infrastructure.llm.llm_client.urlopen",
                side_effect=HTTPError("u", 400, "Bad Request", {}, None)):
         with pytest.raises(LlmUnavailable):
             client.chat([{"role": "user", "content": "hi"}])
     assert llm_client.remembered_availability(client._availability_key) is None
 
-    with patch("dora_api.infrastructure.llm.anthropic_client.urlopen",
+    with patch("dora_api.infrastructure.llm.llm_client.urlopen",
                side_effect=URLError("down")):
         with pytest.raises(LlmUnavailable):
             client.chat([{"role": "user", "content": "hi"}])

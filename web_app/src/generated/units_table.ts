@@ -34,6 +34,7 @@ export const UNIT_TABLE: Readonly<Record<string, UnitDef>> = {
     "millilitre": { dimension: "volume", factor: 1.0, canonical: "ml" },
     "milliliters": { dimension: "volume", factor: 1.0, canonical: "ml" },
     "millilitres": { dimension: "volume", factor: 1.0, canonical: "ml" },
+    "mls": { dimension: "volume", factor: 1.0, canonical: "ml" },
     "l": { dimension: "volume", factor: 1000.0, canonical: "L" },
     "litre": { dimension: "volume", factor: 1000.0, canonical: "L" },
     "liter": { dimension: "volume", factor: 1000.0, canonical: "L" },
@@ -41,19 +42,24 @@ export const UNIT_TABLE: Readonly<Record<string, UnitDef>> = {
     "liters": { dimension: "volume", factor: 1000.0, canonical: "L" },
     "smidgen": { dimension: "volume", factor: 0.156, canonical: "smidgen" },
     "smidge": { dimension: "volume", factor: 0.156, canonical: "smidgen" },
+    "smidgens": { dimension: "volume", factor: 0.156, canonical: "smidgen" },
+    "smidges": { dimension: "volume", factor: 0.156, canonical: "smidgen" },
     "pinch": { dimension: "volume", factor: 0.3125, canonical: "pinch" },
     "pinches": { dimension: "volume", factor: 0.3125, canonical: "pinch" },
     "dash": { dimension: "volume", factor: 0.625, canonical: "dash" },
     "dashes": { dimension: "volume", factor: 0.625, canonical: "dash" },
     "tsp": { dimension: "volume", factor: 5.0, canonical: "tsp" },
+    "tsps": { dimension: "volume", factor: 5.0, canonical: "tsp" },
     "teaspoon": { dimension: "volume", factor: 5.0, canonical: "tsp" },
     "teaspoons": { dimension: "volume", factor: 5.0, canonical: "tsp" },
     "tbsp": { dimension: "volume", factor: 20.0, canonical: "tbsp" },
+    "tbsps": { dimension: "volume", factor: 20.0, canonical: "tbsp" },
     "tablespoon": { dimension: "volume", factor: 20.0, canonical: "tbsp" },
     "tablespoons": { dimension: "volume", factor: 20.0, canonical: "tbsp" },
     "us tbsp": { dimension: "volume", factor: 14.7868, canonical: "US tbsp" },
     "american tbsp": { dimension: "volume", factor: 14.7868, canonical: "US tbsp" },
     "us tablespoon": { dimension: "volume", factor: 14.7868, canonical: "US tbsp" },
+    "us tablespoons": { dimension: "volume", factor: 14.7868, canonical: "US tbsp" },
     "cup": { dimension: "volume", factor: 250.0, canonical: "cup" },
     "cups": { dimension: "volume", factor: 250.0, canonical: "cup" },
     "us cup": { dimension: "volume", factor: 240.0, canonical: "US cup" },
@@ -70,6 +76,7 @@ export const UNIT_TABLE: Readonly<Record<string, UnitDef>> = {
     "quart": { dimension: "volume", factor: 946.353, canonical: "qt" },
     "quarts": { dimension: "volume", factor: 946.353, canonical: "qt" },
     "qt": { dimension: "volume", factor: 946.353, canonical: "qt" },
+    "qts": { dimension: "volume", factor: 946.353, canonical: "qt" },
     "gallon": { dimension: "volume", factor: 3785.41, canonical: "gal" },
     "gallons": { dimension: "volume", factor: 3785.41, canonical: "gal" },
     "gal": { dimension: "volume", factor: 3785.41, canonical: "gal" },
@@ -78,9 +85,11 @@ export const UNIT_TABLE: Readonly<Record<string, UnitDef>> = {
     "milligrams": { dimension: "mass", factor: 0.001, canonical: "mg" },
     "g": { dimension: "mass", factor: 1.0, canonical: "g" },
     "gm": { dimension: "mass", factor: 1.0, canonical: "g" },
+    "gms": { dimension: "mass", factor: 1.0, canonical: "g" },
     "gram": { dimension: "mass", factor: 1.0, canonical: "g" },
     "grams": { dimension: "mass", factor: 1.0, canonical: "g" },
     "kg": { dimension: "mass", factor: 1000.0, canonical: "kg" },
+    "kgs": { dimension: "mass", factor: 1000.0, canonical: "kg" },
     "kilo": { dimension: "mass", factor: 1000.0, canonical: "kg" },
     "kilos": { dimension: "mass", factor: 1000.0, canonical: "kg" },
     "kilogram": { dimension: "mass", factor: 1000.0, canonical: "kg" },
@@ -347,8 +356,9 @@ export const SUPPORTED_PRICE_UNITS: ReadonlyArray<CanonicalUnitChoice> = [
 export const NO_SPACE_UNITS: ReadonlySet<string> = new Set(["floz", "g", "kg", "l", "lb", "mg", "ml", "oz", "pt", "qt"]);
 
 /** Units a quantity is counted in — scaling rounds these to whole numbers.
- *  Singular forms; `isCountableUnit` also accepts the plural. */
-export const COUNTABLE_UNITS: ReadonlySet<string> = new Set(["bunch", "can", "clove", "egg", "floret", "head", "knob", "leaf", "piece", "pinch", "rasher", "scoop", "slice", "sprig", "stalk", "stick", "wedge"]);
+ *  Singular forms plus the irregular plurals; `isCountableUnit` also accepts
+ *  a regular plural. */
+export const COUNTABLE_UNITS: ReadonlySet<string> = new Set(["bunch", "bunches", "can", "clove", "egg", "floret", "head", "knob", "leaf", "leaves", "piece", "pinch", "pinches", "rasher", "scoop", "slice", "sprig", "stalk", "stick", "wedge"]);
 
 /** Cooking words the ingredient picker offers beside the table units. */
 export const COOKING_WORD_UNITS: ReadonlyArray<string> = ["bunch", "can", "clove", "drizzle", "egg", "floret", "handful", "head", "knob", "leaf", "piece", "rasher", "scoop", "slice", "splash", "sprig", "stalk", "wedge"];

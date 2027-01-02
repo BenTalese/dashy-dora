@@ -1,4 +1,5 @@
 import { ref } from 'vue';
+import { createSettingLoader } from 'src/composables/createSettingLoader';
 import AuthApiService from 'src/services/api/authApiService';
 
 // Demo / sellable-showcase mode (FU-392). Surfaced to the client via the
@@ -15,48 +16,30 @@ const enabled = ref(false);
 // session, so callers refresh after starting or leaving it.
 const setupDemo = ref(false);
 const setupDemoAvailable = ref(false);
-const loaded = ref(false);
-let inflight: Promise<void> | null = null;
-// R-101 — the address can change while a probe is in flight; only the latest
-// request may write the shared answer, so a late reply from the old server
-// can't overwrite the new one.
-let requestToken = 0;
 
-function load(): Promise<void> {
-    if (!inflight) {
-        const token = ++requestToken;
-        inflight = new AuthApiService()
-            .getCapabilitiesAsync()
-            .then((caps) => {
-                if (token === requestToken) {
-                    enabled.value = caps.demoMode;
-                    setupDemo.value = caps.setupDemo;
-                    setupDemoAvailable.value = caps.setupDemoAvailable;
-                }
-            })
-            .catch(() => {
-                // Probe failure → assume not a demo (hide the banner).
-                if (token === requestToken) {
-                    enabled.value = false;
-                    setupDemo.value = false;
-                    setupDemoAvailable.value = false;
-                }
-            })
-            .finally(() => {
-                if (token === requestToken) loaded.value = true;
-            });
-    }
-    return inflight;
-}
+// Not a demo when the server can't say, which also drops an old server's answer
+// after the address changes.
+const setting = createSettingLoader({
+    fetch: () => new AuthApiService().getCapabilitiesAsync(),
+    apply: (caps) => {
+        enabled.value = caps.demoMode;
+        setupDemo.value = caps.setupDemo;
+        setupDemoAvailable.value = caps.setupDemoAvailable;
+    },
+    onFailure: () => {
+        enabled.value = false;
+        setupDemo.value = false;
+        setupDemoAvailable.value = false;
+    },
+});
 
 /** Ask the (new) backend again — called when the backend address changes,
  *  since the session-wide answer came from the old one. */
 export function refreshDemoMode(): Promise<void> {
-    inflight = null;
-    return load();
+    return setting.refresh();
 }
 
 export function useDemoMode() {
-    void load();
-    return { demoMode: enabled, setupDemo, setupDemoAvailable, demoModeLoaded: loaded };
+    void setting.load();
+    return { demoMode: enabled, setupDemo, setupDemoAvailable, demoModeLoaded: setting.loaded };
 }

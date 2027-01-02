@@ -9,9 +9,10 @@ from dora_api.infrastructure.llm.ollama_client import OllamaClient
 
 def test__availability__second_client_for_the_same_endpoint_reuses_the_probe():
     llm_client._availability.clear()
-    response = MagicMock(status=200)
+    response = MagicMock()
+    response.read.return_value = b'{"models": []}'
     response.__enter__.return_value = response
-    with patch("dora_api.infrastructure.llm.ollama_client.urlopen", return_value=response) as probe:
+    with patch("dora_api.infrastructure.llm.llm_client.urlopen", return_value=response) as probe:
         assert OllamaClient("http://ollama.test", "m", 5, True).is_available()
         assert OllamaClient("http://ollama.test", "m", 5, True).is_available()
         assert probe.call_count == 1

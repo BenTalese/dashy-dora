@@ -584,6 +584,17 @@
         } finally { busy.value = false; }
     }
 
+    /** SK-7 tracking: this session's Low/Out flips feed the batch
+     *  add-to-list prompt on the completion screen. */
+    function noteRestock(stockItemId: string, name: string, sequence: number | undefined) {
+        restockNeeded.value = restockNeeded.value.filter(
+            (r) => r.stock_item_id !== stockItemId,
+        );
+        if (needsRestockSequence(sequence)) {
+            restockNeeded.value.push({ stock_item_id: stockItemId, name });
+        }
+    }
+
     async function onPickLevel(levelId: string, sequence: number) {
         // Two callers now: the walk card's "Change level", and the Sweep
         // phase's "I still keep this" (which is a level-set by design — see
@@ -621,21 +632,7 @@
                 stock_level_id: levelId,
             });
             summary.changed += 1;
-            // SK-7 tracking: this session's Low/Out flips feed the
-            // batch add-to-list prompt on the completion screen.
-            // Dedupe if the user Changes the same item twice.
-            const isRestockable = needsRestockSequence(sequence);
-            const existingIdx = restockNeeded.value.findIndex(
-                (r) => r.stock_item_id === stockItemId,
-            );
-            if (isRestockable) {
-                if (existingIdx === -1) {
-                    restockNeeded.value.push({ stock_item_id: stockItemId, name: itemName });
-                }
-            } else if (existingIdx !== -1) {
-                // User flipped it back to Stocked — take it out again.
-                restockNeeded.value.splice(existingIdx, 1);
-            }
+            noteRestock(stockItemId, itemName, sequence);
             advance();
         } catch (err) {
             if (!isAlreadyNotified(err)) {
@@ -717,7 +714,9 @@
     // ── Phase 1 — Review (D-3) ──────────────────────────────────────────────
 
     /**
-     * Ticked rows get one bulk check; unticked rows join the walk.
+     * Ticked rows are agreed with in one call: the server confirms the level,
+     * or sets the one Dora believes. Unticked rows join the walk, and so does
+     * any row whose level moved while this screen was open.
      *
      * The unticked items are **prepended**, not appended: the user has just
      * said "I want to look at this one myself", and making them walk the whole
@@ -725,14 +724,36 @@
      * built to make cheap.
      */
     async function onReviewConfirm(payload: {
-        checked: string[];
+        checked: StocktakeSessionItem[];
         unchecked: StocktakeSessionItem[];
     }) {
         busy.value = true;
         try {
             if (payload.checked.length > 0) {
-                await api.bulkCheckAsync(payload.checked);
-                summary.checked += payload.checked.length;
+                const result = await api.bulkCheckAsync(
+                    payload.checked.map((i) => ({
+                        stock_item_id: i.stock_item_id,
+                        stock_level_id: i.agreed_level_id,
+                    })),
+                );
+                summary.checked += result.checked;
+                summary.changed += result.changed_ids.length;
+                const moved = payload.checked.filter(
+                    (i) => result.changed_ids.includes(i.stock_item_id),
+                );
+                for (const item of moved) {
+                    const level = stockLevelStore.levelById.get(item.agreed_level_id ?? '');
+                    noteRestock(item.stock_item_id, item.name, level?.sequence);
+                    void stockItemStore.refreshStockItemAsync(item.stock_item_id)
+                        .catch(() => undefined);
+                }
+                if (result.auto_added) void announceAutoAdded(result.auto_added, moved);
+                const stale = payload.checked.filter(
+                    (i) => result.stale_ids.includes(i.stock_item_id),
+                );
+                if (stale.length > 0) {
+                    session.value = [...await rereadRowsAsync(stale), ...session.value];
+                }
             }
             if (payload.unchecked.length > 0) {
                 session.value = [...payload.unchecked, ...session.value];
@@ -751,6 +772,54 @@
                 });
             }
         } finally { busy.value = false; }
+    }
+
+    /** The current version of rows whose level moved under the user. One that
+     *  is no longer due has just been dealt with by someone else. */
+    async function rereadRowsAsync(
+        stale: StocktakeSessionItem[],
+    ): Promise<StocktakeSessionItem[]> {
+        let rows = stale;
+        try {
+            const fresh = await api.sessionAsync();
+            const ids = new Set(stale.map((i) => i.stock_item_id));
+            rows = [...fresh.review, ...fresh.walk].filter((i) => ids.has(i.stock_item_id));
+        } catch {
+            // The agreement itself is saved; walk the rows as they were.
+        }
+        if (rows.length > 0) {
+            $q.notify({
+                type: 'info',
+                message: rows.length === 1
+                    ? `${rows[0]!.name} changed while you were here. Check it yourself.`
+                    : `${rows.length} items changed while you were here. Check them yourself.`,
+            });
+        }
+        return rows;
+    }
+
+    /** The store's auto-add toast, for a whole set at once. */
+    async function announceAutoAdded(
+        added: { shopping_list_id: string; stock_item_ids: string[] },
+        moved: StocktakeSessionItem[],
+    ) {
+        try {
+            await shoppingListStore.refreshAsync();
+        } catch {
+            return;
+        }
+        const list = shoppingListStore.summaries.find(
+            (s) => s.shopping_list_id === added.shopping_list_id,
+        );
+        const only = added.stock_item_ids.length === 1
+            ? moved.find((i) => i.stock_item_id === added.stock_item_ids[0])
+            : undefined;
+        $q.notify({
+            type: 'positive',
+            message: `Added ${only?.name ?? `${added.stock_item_ids.length} items`} to ${list?.display_name ?? 'your list'}.`,
+            caption: `Auto-added because ${only ? 'it' : 'they'} went low.`,
+            timeout: 3000,
+        });
     }
 
     // ── Phase 3 — Sweep (D-4) ───────────────────────────────────────────────

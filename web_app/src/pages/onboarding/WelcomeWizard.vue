@@ -859,8 +859,11 @@
         locale: string;
         measurementSystem: MeasurementSystem;
     };
+    // A value other than these was chosen by someone, so it is kept.
+    const SHIPPED_TIMEZONE = 'UTC';
+    const SHIPPED_LOCALE = 'en-AU';
     const household = reactive<HouseholdDraft>({
-        headcount: null, timezone: 'UTC', locale: 'en-AU', measurementSystem: 'metric',
+        headcount: null, timezone: SHIPPED_TIMEZONE, locale: SHIPPED_LOCALE, measurementSystem: 'metric',
     });
     const localeOptions = computed(() => localeOptionsWith(household.locale));
     const householdBaseline = ref<HouseholdDraft | null>(null);
@@ -911,8 +914,8 @@
             };
             householdBaseline.value = householdNow;
             Object.assign(household, householdNow, {
-                timezone: settings.timezone === 'UTC' ? deviceTimezone() : settings.timezone,
-                locale: deviceLocale() ?? settings.locale,
+                timezone: settings.timezone === SHIPPED_TIMEZONE ? deviceTimezone() : settings.timezone,
+                locale: settings.locale === SHIPPED_LOCALE ? deviceLocale() ?? settings.locale : settings.locale,
             }, savedHousehold ?? {});
         } catch {
             // Leave the step unloaded (cards disabled); Finish then sends

@@ -126,10 +126,7 @@ def test__finish__a_later_member_cannot_seed_defaults(api, monkeypatch):
     it from anyone else instead of trusting the wizard to leave it out."""
     from dora_api.features.onboarding import onboarding
 
-    monkeypatch.setattr(
-        onboarding.GetOnboardingStateHandler, "handle",
-        lambda self: onboarding.OnboardingStateDto(first_user=False),
-    )
+    monkeypatch.setattr(onboarding, "_is_only_account", lambda repository: False)
     for body in ({"seed": {"groups": True}}, {"items": {"items": []}}, {"seed_demo": True}):
         resp = requests.post(f"{BASE}/onboarding/finish", json=body)
         assert resp.status_code == 403, (body, resp.text)

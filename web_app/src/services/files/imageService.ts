@@ -33,10 +33,7 @@ export type ProcessImageOptions = {
     /** Long-edge cap in px. Larger images are scaled down preserving aspect
      *  ratio; smaller images are passed through (we don't upscale). */
     maxLongEdge?: number;
-    /** JPEG quality 0–1 used when re-encoding. Ignored when the source is
-     *  already a PNG-with-transparency we want to preserve — for now we
-     *  always re-encode to JPEG since recipe / avatar uploads don't need
-     *  alpha. */
+    /** JPEG / WebP quality 0–1 used when re-encoding. */
     quality?: number;
     /** Raw byte cap on the *input file* (pre-resize). Defaults to 12MB —
      *  comfortably above what phones produce; rejects pathological uploads
@@ -45,11 +42,11 @@ export type ProcessImageOptions = {
 };
 
 export type ProcessedImage = {
-    /** `data:image/jpeg;base64,...` ready to POST to dora_api or set as
+    /** `data:image/...;base64,...` ready to POST to dora_api or set as
      *  an <img> src. */
     dataUrl: string;
-    /** Final encoded MIME type (always 'image/jpeg' today; the field exists
-     *  so callers don't bake the assumption in). */
+    /** Final encoded MIME type: JPEG, or WebP (PNG where the browser can't
+     *  write WebP) for a picture with transparent parts, such as a logo. */
     mimeType: string;
     /** Decoded dimensions after the resize. */
     width: number;
@@ -108,8 +105,19 @@ export async function processImageFile(
     ctx.drawImage(bitmap, 0, 0, width, height);
     bitmap.close?.();
 
-    const dataUrl = canvas.toDataURL('image/jpeg', opts.quality);
-    return { dataUrl, mimeType: 'image/jpeg', width, height };
+    // JPEG has no transparency and paints it black.
+    const transparent = file.type !== 'image/jpeg' && file.type !== 'image/jpg'
+        && hasTransparency(ctx.getImageData(0, 0, width, height).data);
+    const dataUrl = canvas.toDataURL(transparent ? 'image/webp' : 'image/jpeg', opts.quality);
+    return { dataUrl, mimeType: dataUrl.slice('data:'.length, dataUrl.indexOf(';')), width, height };
+}
+
+/** Whether any pixel of an RGBA buffer lets the background through. */
+function hasTransparency(rgba: Uint8ClampedArray): boolean {
+    for (let i = 3; i < rgba.length; i += 4) {
+        if (rgba[i]! < 255) return true;
+    }
+    return false;
 }
 
 /** A processed image as a file body, for an endpoint that takes multipart. */
@@ -130,7 +138,12 @@ async function loadAsBitmap(file: File): Promise<ImageBitmap> {
     catch {
         // Some older Safari builds reject the options bag — fall back to
         // the no-options form rather than failing the whole pick.
-        return await createImageBitmap(file);
+        try {
+            return await createImageBitmap(file);
+        }
+        catch {
+            throw new Error("Couldn't read that image. Try a different file.");
+        }
     }
 }
 

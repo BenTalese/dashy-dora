@@ -1,7 +1,6 @@
 import importlib
 import inspect
 import logging
-import os
 import pkgutil
 import re
 from pathlib import Path
@@ -90,16 +89,6 @@ def import_feature_modules(package_name: str = "dora_api.features") -> None:
     Modules are cached, so the later router walk costs nothing extra."""
     for _ in _iter_submodules(package_name):
         pass
-
-
-def get_classes_ending_with(term: str, path_to_search: Path | str):
-    _Classes: list = []
-    for _Module in _iter_submodules(_to_package_name(path_to_search)):
-        for _, _Class in inspect.getmembers(_Module, inspect.isclass):
-            if (_Class.__name__.lower().endswith(term.lower())
-                    and _Class.__module__ == _Module.__name__):
-                _Classes.append(_Class)
-    return _Classes
 
 
 def get_attributes_ending_with(term: str, path_to_search: Path | str):

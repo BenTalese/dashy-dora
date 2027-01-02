@@ -35,6 +35,8 @@ export interface NutritionSourceStatus {
      *  no total to divide by: the archive's row count isn't known until it has
      *  been read, so this is a live count, not a percentage. */
     rows_done?: number;
+    /** Stock items whose food wasn't in the release just installed. */
+    unlinked_items?: number;
     foods?: number;
     portions?: number;
 }

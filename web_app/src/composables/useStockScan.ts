@@ -31,7 +31,7 @@ import BarcodeApiService from 'src/services/api/barcodeApiService';
 import { useStockItemStore } from 'src/stores/stockItemStore';
 import { useStockLevelStore } from 'src/stores/stockLevelStore';
 import { ICONS } from 'src/style/icons';
-import { isAlreadyNotified } from 'src/services/errorHandling/apiErrorHandler';
+import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
 
 export interface StockScanDeps {
     stockItems: () => readonly StockItem[];
@@ -191,7 +191,7 @@ export function useStockScan(deps: StockScanDeps) {
                 $q.notify({
                     type: 'negative',
                     message: 'Lookup failed.',
-                    caption: err instanceof Error ? err.message : String(err),
+                    caption: toastCaption(err),
                 });
             }
         }

@@ -40,6 +40,7 @@ from dora_api.infrastructure.api_response import (business_rule_violation, ok,
 from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.utils import get_request_body
 from dora_api.persistence.field import EntityField
+from dora_api.persistence.row_lock import serialise_on
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from dora_api.infrastructure.ports import Repository
 from dora_api.features.shopping_lists._list_label import list_labeller
@@ -84,6 +85,9 @@ class AddLineResponse:
     list_not_found: bool = False
     item_not_found: bool = False
     product_not_found: bool = False
+    # Body ids that name no row, refused up front rather than 500 on the FK.
+    selected_product_not_found: bool = False
+    store_not_found: bool = False
     no_anchor: bool = False
     already_on_list: bool = False
     list_done: bool = False
@@ -104,6 +108,9 @@ class AddLineHandler:
         if request.stock_item_id is None and request.product_id is None:
             return AddLineResponse(no_anchor=True)
 
+        # Two devices adding the same item take turns, so the second one sees
+        # the first one's line below.
+        serialise_on(self.repository, ShoppingList, shopping_list_id)
         lst: ShoppingList | None = self.repository.get(ShoppingList).by_id(shopping_list_id)
         if lst is None:
             return AddLineResponse(list_not_found=True)
@@ -122,6 +129,16 @@ class AddLineHandler:
             product: Product | None = self.repository.get(Product).by_id(request.product_id)
             if product is None:
                 return AddLineResponse(product_not_found=True)
+        if (
+            request.selected_product_id is not None
+            and not self.repository.get(Product).exists(request.selected_product_id)
+        ):
+            return AddLineResponse(selected_product_not_found=True)
+        if (
+            request.planned_store_id is not None
+            and not self.repository.get(Store).exists(request.planned_store_id)
+        ):
+            return AddLineResponse(store_not_found=True)
 
         # dedupe by anchor. Same stock_item_id OR same
         # product_id on the same list = already on list. (A product
@@ -191,6 +208,10 @@ def add_line(shopping_list_id: UUID):
         return not_found("StockItem", _Request.stock_item_id)
     if _Response.product_not_found and _Request.product_id is not None:
         return not_found("Product", _Request.product_id)
+    if _Response.selected_product_not_found:
+        return not_found(Product.__name__, _Request.selected_product_id)
+    if _Response.store_not_found:
+        return not_found(Store.__name__, _Request.planned_store_id)
     _LOGGER.info(
         f"Added line {_Response.line_id} to shopping list {shopping_list_id} "
         f"(stock_item={_Request.stock_item_id}, already_on_list={_Response.already_on_list})"
@@ -591,12 +612,8 @@ class QuickAddHandler:
         if item is None:
             return QuickAddResponse(result="item_not_found")
 
-        target: ShoppingList | None
-        if request.shopping_list_id is not None:
-            target = self.repository.get(ShoppingList).by_id(request.shopping_list_id)
-            if target is None or not target.is_active:
-                return QuickAddResponse(result="hint_invalid")
-        else:
+        target_id = request.shopping_list_id
+        if target_id is None:
             active_lists = self.repository.get(ShoppingList).all(
                 EntityField(ShoppingList, ShoppingList.Fields.STATUS).ne(SHOPPING_LIST_STATUS_DONE)
             )
@@ -605,29 +622,26 @@ class QuickAddHandler:
                 return QuickAddResponse(result="no_list")
             if outcome.kind == "ambiguous":
                 return QuickAddResponse(result="ambiguous", candidates=outcome.candidates)
-            target = next(
-                (l for l in active_lists if l.id == outcome.target_list_id), None
-            )
-            if target is None:  # defensive; resolver guarantees this id is in `lists`
-                return QuickAddResponse(result="no_list")
+            target_id = outcome.target_list_id
+            # Re-read once the add holds the list, in case another device
+            # finishes it in between.
+            self.repository.session.expire_all()
 
         # One dedupe, one construction: `AddLineHandler` owns both. This used
         # to re-implement them — without the `product_id is None` guard, so a
         # product line nested under the item counted as "already on the list"
         # (finalisation 03-R5).
         added = AddLineHandler(self.repository).handle(
-            AddLineRequest(stock_item_id=request.stock_item_id), target.id,
+            AddLineRequest(stock_item_id=request.stock_item_id), target_id,
         )
         if added.item_not_found:
             return QuickAddResponse(result="item_not_found")
-        if added.list_done:
-            # The target was finished between the pick and the add (a race);
-            # the next quick-add resolves to the next open list.
+        if added.list_not_found or added.list_done:
             return QuickAddResponse(result="hint_invalid")
         return QuickAddResponse(
             result="added",
             line_id=added.line_id,
-            shopping_list_id=target.id,
+            shopping_list_id=target_id,
             already_on_list=added.already_on_list,
         )
 

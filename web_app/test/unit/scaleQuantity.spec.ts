@@ -69,6 +69,11 @@ describe('scaleQuantity — countable units round to whole numbers', () => {
         expect(scaleQuantity(2, 3 / 2, null)).toBe(3);
     });
 
+    it('keeps the part of a count the recipe already splits', () => {
+        expect(scaleQuantity(0.5, 1 / 2, null)).toBe('¼');
+        expect(scaleQuantity(1.5, 2, null)).toBe('3');
+    });
+
     it('leaves an unscaled count as written (QA2-35: ½ onion stayed 1)', () => {
         expect(scaleQuantity(0.5, 1, null)).toBe(0.5);
     });

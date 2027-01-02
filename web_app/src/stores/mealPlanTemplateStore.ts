@@ -1,4 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
+import { createLatestLoad } from 'src/helpers/latestLoad';
 import type {
     ApplyTemplateResult,
     MealPlanTemplateSummary,
@@ -18,23 +19,22 @@ const api = new MealPlanTemplateApiService();
 export const useMealPlanTemplateStore = defineStore('mealPlanTemplate', () => {
     const templates: Ref<MealPlanTemplateSummary[]> = ref([]);
 
-    const getTemplatesAsync = async () => {
-        templates.value = await api.getAllAsync();
-    };
+    const list = createLatestLoad(() => api.getAllAsync(), (items) => { templates.value = items; });
+    const getTemplatesAsync = list.refreshAsync;
 
     const createFromPlanAsync = async (command: CreateMealPlanTemplateCommand) => {
         await api.createFromPlanAsync(command);
-        await getTemplatesAsync();
+        await list.refreshAfterWriteAsync();
     };
 
     const updateAsync = async (id: string, command: UpdateMealPlanTemplateCommand) => {
         await api.updateAsync(id, command);
-        await getTemplatesAsync();
+        await list.refreshAfterWriteAsync();
     };
 
     const deleteAsync = async (id: string) => {
         await api.deleteAsync(id);
-        await getTemplatesAsync();
+        await list.refreshAfterWriteAsync();
     };
 
     // Apply returns its result for the caller's toast; the planner refreshes
@@ -45,6 +45,12 @@ export const useMealPlanTemplateStore = defineStore('mealPlanTemplate', () => {
     const applyRecurringAsync = async (command: ApplyRecurringCommand): Promise<RecurringApplyResult> =>
         await api.applyRecurringAsync(command);
 
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        list.reset();
+        templates.value = [];
+    };
+
     return {
         templates,
         getTemplatesAsync,
@@ -53,6 +59,7 @@ export const useMealPlanTemplateStore = defineStore('mealPlanTemplate', () => {
         deleteAsync,
         applyAsync,
         applyRecurringAsync,
+        reset,
     };
 });
 

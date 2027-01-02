@@ -26,11 +26,14 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from http.client import HTTPException
 from typing import List, Optional
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 from uuid import uuid4
+
+from sqlalchemy import case, func, or_, select
 
 from dora_api.domain.entities.nutrition_food import (
     NUTRITION_SOURCE_LABELS,
@@ -42,9 +45,9 @@ from dora_api.features.help.version_info import CURRENT_VERSION
 from dora_api.features.nutrition.nutrients import (
     NUTRIENT_ATTRS, USDA_NUTRIENT_ATTRS, USDA_NUTRIENT_RANK, off_values, to_float,
 )
-from dora_api.persistence.bool_operation import Or
 from dora_api.persistence.field import EntityField as Field
 from dora_api.features.nutrition.household_measures import portions_by_food
+from dora_api.features.nutrition.text_matching import plural, search_spellings
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -65,12 +68,24 @@ _USDA_SEARCH_URL = "https://api.nal.usda.gov/fdc/v1/foods/search"
 _LIVE_TIMEOUT_SECONDS = 6
 # Short — the user is watching a type-ahead, not a batch job.
 _RETRY_DELAY_SECONDS = 0.6
+_TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
 _MAX_RESULTS = 40
 _MAX_LOCAL_RESULTS = 25
 
 # Real EANs/UPCs. Anything else that's all digits is treated as text — "500"
 # is a search for something weighing 500g, not a barcode.
 _BARCODE_LENGTHS = (8, 12, 13, 14)
+
+
+class FoodServiceError(Exception):
+    """A live food service didn't give a usable answer: busy, unreachable, a
+    dropped connection, or a page where data should be. `transient` is whether
+    asking again shortly could help."""
+
+    def __init__(self, reason: str, *, status: int | None = None, transient: bool = False):
+        super().__init__(reason)
+        self.status = status
+        self.transient = transient
 
 
 def _user_agent(purpose: str) -> str:
@@ -211,17 +226,23 @@ def _failure(source: str, exc: Exception) -> dict:
 
 
 def _rank(results: List[FoodResult], query: str) -> List[FoodResult]:
-    """Exact barcode hits, then local name matches (whole-word/prefix beats
-    mid-string), then everything else. A food with no kcal can't contribute to
-    a rollup, so it sinks."""
-    needle = query.strip().lower()
+    """Exact barcode hits, then local name matches, then everything else. A
+    food with no kcal can't contribute to a rollup, so it sinks.
+    `_search_local` orders by the same facts before it cuts the list."""
+    spellings = _ranked_spellings(query)
+    whole_words = tuple(s + end for s in spellings for end in (" ", ","))
+
+    def name_band(name: str) -> int:
+        if name in spellings or name.startswith(whole_words):
+            return 0
+        return 1 if name.startswith(spellings) else 2
 
     def key(result: FoodResult):
         name = (result.name or "").lower()
         return (
             0 if result.match == "barcode" else 1,
             0 if result.id else 1,               # already-local beats live
-            0 if name.startswith(needle) else 1,
+            name_band(name),
             0 if result.kcal_per_100g is not None else 1,
             len(name),                            # shorter = less qualified = usually the generic one
             name,
@@ -230,15 +251,42 @@ def _rank(results: List[FoodResult], query: str) -> List[FoodResult]:
     return sorted(results, key=key)
 
 
-def _search_local(repository, text: str, is_barcode: bool) -> List[FoodResult]:  # noqa: ANN001
-    name_field = Field(NutritionFood, NutritionFood.Fields.NAME)
-    barcode_field = Field(NutritionFood, NutritionFood.Fields.BARCODE)
+def _ranked_spellings(text: str) -> tuple[str, ...]:
+    """Every spelling that counts as "the name starts with what was typed":
+    what was typed, and the singular and plural of its last word."""
+    one, *_ = spellings = search_spellings(text)
+    head, _, last = one.rpartition(" ")
+    return tuple({
+        " ".join(text.lower().split()), *spellings,
+        f"{head} {plural(last)}".strip(),
+    })
 
-    condition = (
-        barcode_field.eq(text) if is_barcode
-        else Or(name_field.contains(text), barcode_field.eq(text))
-    )
-    foods = repository.get(NutritionFood).where(condition).all()[:_MAX_LOCAL_RESULTS]
+
+def _search_local(repository, text: str, is_barcode: bool) -> List[FoodResult]:  # noqa: ANN001
+    """The best `_MAX_LOCAL_RESULTS` local matches. Ordered before the cut: a
+    common word matches hundreds of rows, and the database's own order can
+    leave the plain food out."""
+    has_barcode = func.lower(NutritionFood.barcode) == text.lower()
+    query = select(NutritionFood)
+    if is_barcode:
+        query = query.where(has_barcode)
+    else:
+        name = func.lower(NutritionFood.name)
+        spellings = _ranked_spellings(text)
+        whole_word = or_(name.in_(spellings), *(
+            name.startswith(s + end, autoescape=True) for s in spellings for end in (" ", ",")
+        ))
+        prefix = or_(*(name.startswith(s, autoescape=True) for s in spellings))
+        query = query.where(or_(
+            has_barcode,
+            *(name.contains(s, autoescape=True) for s in search_spellings(text)),
+        )).order_by(
+            case((has_barcode, 0), (whole_word, 1), (prefix, 2), else_=3),
+            case((NutritionFood.kcal_per_100g.is_(None), 1), else_=0),
+            func.length(NutritionFood.name),
+            NutritionFood.name,
+        )
+    foods = list(repository.session.execute(query.limit(_MAX_LOCAL_RESULTS)).scalars())
     if not foods:
         return []
 
@@ -291,20 +339,12 @@ def _fetch_json(url: str, purpose: str) -> dict:
     for attempt in range(2):
         try:
             return _fetch_json_once(url, purpose)
-        except RuntimeError as exc:
+        except FoodServiceError as exc:
             last_error = exc
-            if not _is_transient(str(exc)) or attempt == 1:
+            if not exc.transient or attempt == 1:
                 raise
             time.sleep(_RETRY_DELAY_SECONDS)
     raise last_error  # unreachable; keeps the type checker honest
-
-
-def _is_transient(message: str) -> bool:
-    return any(
-        marker in message
-        for marker in ("HTTP Error 429", "HTTP Error 500", "HTTP Error 502",
-                       "HTTP Error 503", "HTTP Error 504", "timed out")
-    )
 
 
 def _fetch_json_once(url: str, purpose: str) -> dict:
@@ -315,16 +355,26 @@ def _fetch_json_once(url: str, purpose: str) -> dict:
     try:
         with urlopen(request, timeout=_LIVE_TIMEOUT_SECONDS) as response:  # noqa: S310
             raw = response.read().decode("utf-8", errors="replace")
-    except (URLError, TimeoutError) as exc:
-        raise RuntimeError(f"couldn't reach the service ({exc})") from exc
+    except HTTPError as exc:
+        raise FoodServiceError(
+            f"the service answered {exc.code}", status=exc.code,
+            transient=exc.code in _TRANSIENT_STATUSES,
+        ) from exc
+    except (OSError, HTTPException) as exc:
+        # A URLError wrapping anything but a timeout is no route at all (no
+        # DNS, connection refused). The rest are connections that were dropped.
+        unreachable = isinstance(exc, URLError) and not isinstance(exc.reason, TimeoutError)
+        raise FoodServiceError(
+            f"couldn't reach the service ({exc})", transient=not unreachable,
+        ) from exc
     try:
         body = json.loads(raw)
     except json.JSONDecodeError as exc:
         # OFF answers overload with an HTML "temporarily unavailable" page,
         # which used to surface as a raw JSONDecodeError traceback.
-        raise RuntimeError("the service returned a page instead of data") from exc
+        raise FoodServiceError("the service returned a page instead of data") from exc
     if not isinstance(body, dict):
-        raise RuntimeError("unexpected response shape")
+        raise FoodServiceError("unexpected response shape")
     return body
 
 
@@ -348,7 +398,12 @@ def _off_result(product: dict) -> Optional[FoodResult]:
 
 
 def _off_by_barcode(ean: str) -> Optional[FoodResult]:
-    body = _fetch_json(_OFF_PRODUCT_URL.format(ean=quote(ean)), "nutrition lookup")
+    try:
+        body = _fetch_json(_OFF_PRODUCT_URL.format(ean=quote(ean)), "nutrition lookup")
+    except FoodServiceError as exc:
+        if exc.status == 404:  # How it answers for a barcode it doesn't have.
+            return None
+        raise
     if body.get("status") != 1:
         return None
     result = _off_result(body.get("product") or {})
@@ -389,6 +444,8 @@ def resolve_food(repository, setting, source: str, source_ref: str) -> Optional[
     is deliberately re-fetched from the source rather than trusted from the
     client: the client sends only (source, source_ref), so a tampered request
     can't write arbitrary nutrition numbers into the catalogue.
+
+    Raises `FoodServiceError` when the source doesn't answer.
     """
     existing = repository.get(NutritionFood).where(
         Field(NutritionFood, NutritionFood.Fields.SOURCE).eq(source)

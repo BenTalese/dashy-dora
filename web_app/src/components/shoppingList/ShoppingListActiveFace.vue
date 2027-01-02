@@ -320,7 +320,7 @@
         api, listId, detail, baseLines, deferredLines,
         trimBanner, previewTrim, applyTrim, keepFromTrim, dismissTrim,
         refreshDetailQuietly, refreshAllQuietly,
-        setLineQuantity,
+        setLineQuantity, updateLineAsync,
         addingBackLineIds, addingSuggestionId, hasTicks,
     } = useShoppingListDetail();
     const { moneyEnabled } = useMoneyEnabled();
@@ -384,7 +384,7 @@
         if (addingBackLineIds.value.has(lineId)) return;
         addingBackLineIds.value = new Set(addingBackLineIds.value).add(lineId);
         try {
-            await api.updateLineAsync(listId.value, lineId, {
+            await updateLineAsync(listId.value, lineId, {
                 deferred_by_budget: false,
             });
             // Quiet — see `onRemoveLine`; the line moves section, the page stays.
@@ -494,7 +494,7 @@
         line.planned_store_name =
             allStoreOptions.value.find((o) => o.value === value)?.label ?? null;
         try {
-            await api.updateLineAsync(listId.value, line.line_id, value
+            await updateLineAsync(listId.value, line.line_id, value
                 ? { planned_store_id: value }
                 : { clear_planned_store: true });
             await refreshDetailQuietly();
@@ -524,9 +524,9 @@
         if (replacesOffer) line.selected_product_id = null;
         try {
             if (next === null) {
-                await api.updateLineAsync(listId.value, lineId, { clear_preferred_buy: true });
+                await updateLineAsync(listId.value, lineId, { clear_preferred_buy: true });
             } else {
-                await api.updateLineAsync(listId.value, lineId, {
+                await updateLineAsync(listId.value, lineId, {
                     preferred_buy_id: next,
                     ...(replacesOffer ? { clear_selected_product: true } : {}),
                 });
@@ -566,11 +566,11 @@
         }
         try {
             if (next === null) {
-                await api.updateLineAsync(listId.value, lineId, {
+                await updateLineAsync(listId.value, lineId, {
                     clear_selected_product: true,
                 });
             } else {
-                await api.updateLineAsync(listId.value, lineId, {
+                await updateLineAsync(listId.value, lineId, {
                     selected_product_id: next,
                     ...(replacesHint ? { clear_preferred_buy: true } : {}),
                 });

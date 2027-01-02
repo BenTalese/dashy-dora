@@ -18,11 +18,11 @@ Status key: ✅ done-clean · ➗ done-with-carve-outs · 🟡 active/in-progres
 
 ## Where we are right now
 
-**Dora 1.0.0 is deployed to Altair (Dora and the companion), and every FU is now resolved: 0 open in `DORA_FOLLOWUPS.md`.** On 11-06 (night) your decisions closed the last nine (FU-636 got built: Settings → Nutrition links USDA's downloads page), and the five companion debts (FU-886/887/891/924/960) were fixed in `../dora-companion`. New tonight: a **first-setup demo**. The one-time setup screen can fill Dora with sample data and sign you in as `demo`, a banner says it's a demo, and "Set up Dora" wipes it back to a fresh install. A security review of the first cut found three holes, all fixed before close.
+**Dora 1.0.0 is deployed to Altair (Dora and the companion), and 14 follow-ups are open.** A full code review on 2027-01-02 found serious problems in backup and restore, recipe import matching and the recipe page's save ([report](docs/05_investigations/FULL_CODE_REVIEW_2027-01-02.md)). All of it is fixed on `main`, uncommitted, apart from one download check (FU-1038). On 11-06 (night) your decisions closed the last nine (FU-636 got built: Settings → Nutrition links USDA's downloads page), and the five companion debts (FU-886/887/891/924/960) were fixed in `../dora-companion`. New tonight: a **first-setup demo**. The one-time setup screen can fill Dora with sample data and sign you in as `demo`, a banner says it's a demo, and "Set up Dora" wipes it back to a fresh install. A security review of the first cut found three holes, all fixed before close.
 
 **Release:** latest is 1.0.3 (2026-11-16); 1.0.2 (2026-11-14) was the first with desktop installers; 1.0.0 was the official first release (2026-11-12). Version, CHANGELOG and tag `v1.0.0` are on `main`; the old unpublished `v2.0.0` tag is gone. Published by the Release workflow.
 
-**What's left:** 1.0.3 is out (2026-11-16) with the Windows installer, Linux AppImage and Docker image: ingredient ranges, most-used units first, a Collections settings page and the phone ingredient-picker fix. The 1.0.2 Windows installer was tested by hand on 11-16 (SmartScreen and the tray icon still need your eyes). Since then, on `main` and unreleased: recipe import from photos and social posts, stock levels set from the recipe page, free text ingredients showing their amount once, cook mode scaling by one ingredient, the planner counting a recipe with no servings once per cook, voice downloads pinned to an exact upstream version, and leaving an ingredient out of a recipe's nutrition. Open FUs: FU-992, FU-996, FU-1002, FU-1003, FU-1008, FU-1010, FU-1014, FU-1015, FU-1016 and FU-1017.
+**What's left:** 1.0.3 is out (2026-11-16) with the Windows installer, Linux AppImage and Docker image: ingredient ranges, most-used units first, a Collections settings page and the phone ingredient-picker fix. The 1.0.2 Windows installer was tested by hand on 11-16 (SmartScreen and the tray icon still need your eyes). Since then, on `main` and unreleased: recipe import from photos and social posts, stock levels set from the recipe page, free text ingredients showing their amount once, cook mode scaling by one ingredient, the planner counting a recipe with no servings once per cook, voice downloads pinned to an exact upstream version, leaving an ingredient out of a recipe's nutrition, and the code review fixes. Open FUs: FU-992, FU-996, FU-1002, FU-1003, FU-1008, FU-1010, FU-1014, FU-1016, FU-1017, FU-1038 to FU-1042.
 
 ---
 
@@ -64,7 +64,7 @@ Status key: ✅ done-clean · ➗ done-with-carve-outs · 🟡 active/in-progres
 | **Design remediation (DR)** | ✅ | DR-1..15 done or done-with-carve-outs. DR-16 skipped by you. | [DESIGN_REMEDIATION_PLAN](docs/04_proposals/DESIGN_REMEDIATION_PLAN.md) |
 | **Build & deploy** | ✅ deployed | 1.0.0 on Altair with the companion; migrations run on boot; boot refuses an empty router; fresh-install smoke test (now covers the demo round trip). | `README.md` |
 | **Verify tooling** | ✅ | Scratch backend + Playwright drives are the default. `DORA_VERIFY.md` holds the unwalked sections. | `DORA_VERIFY_TRIAGE.md` |
-| **Postgres portability & migrations** | ✅ | Whole chain runs on empty Postgres (R-102); NUL bytes refused with a 400. Single head `c6f9d3b8e4a1`. | `ENGINEERING_STANDARDS` R-102 |
+| **Postgres portability & migrations** | ✅ | The suite passes on Postgres 16, and the whole chain runs on an empty one, held by a test. NUL bytes refused with a 400. Single head `c4a8f2d6b1e3`. | `ENGINEERING_STANDARDS` R-102 |
 | **Security** | ✅ | 10-30 hardening in (R-104); sign-ups closed by default. The demo reset needs the demo session + CSRF and can't run on real data. | `CHANGELOG [Unreleased]` |
 | **Regional formats & rendered documents** | ✅ | Print views, CSVs, emails, dates and list names follow the household region. | `locale_format.py` |
 | **Accessibility** | ✅ | Axe rules and contrast settled; every control is named; solid chips close the last contrast question. | `DESIGN_STYLE_GUIDE.md` B2 |
@@ -73,7 +73,12 @@ Status key: ✅ done-clean · ➗ done-with-carve-outs · 🟡 active/in-progres
 
 ## ⚠️ Needs your attention now
 
-**Total open backlog: 0 items in `DORA_FOLLOWUPS.md`.** Nothing blocks the release.
+**Total open backlog: 14 items in `DORA_FOLLOWUPS.md`.**
+
+- 🔴 **Review and commit the code review fixes.** About 300 files, nothing committed yet.
+- 🟡 **Before deploying them:** the Docker lines at the top of `DORA_VERIFY.md`. The container's start-up and health check changed and haven't been run.
+- 🟡 **After deploying:** take a new backup on Altair (older ones are incomplete) and check what its imported recipes linked to (FU-1039).
+- 🔴 **Your call:** may I download Piper once to pin its checksum (FU-1038)? Should restoring a backup replace the install's settings (FU-1040)?
 
 1. 🟢 **Commit the rewritten `CHANGELOG.md`** (1.0.0 release notes; the old diary is at `873a2ad9`).
 2. 🟢 **Deploy** Dora and the companion to Altair. The setup demo needs nothing new in config.
@@ -87,7 +92,7 @@ Status key: ✅ done-clean · ➗ done-with-carve-outs · 🟡 active/in-progres
 
 - **`DORA_WORKLOG.md`** — per-session handoff narrative (what ran, decisions, what's next).
 - **`CHANGELOG.md`** — product/code changes that shipped.
-- **`DORA_FOLLOWUPS.md`** — the full open backlog (0 items on 2026-11-06).
+- **`DORA_FOLLOWUPS.md`** — the full open backlog (14 items on 2027-01-02).
 - **`DORA_VERIFY.md`** — your browser-verify checklist (walk + delete as you confirm).
 - **The full per-doc register is below** — every planning doc's verified state.
 - **Charter / how & why:** `docs/01_charter/` (vision, standards, master plan).
@@ -245,10 +250,11 @@ IMPL_PLAN_*); INV prompts produced their reports.
 | SHOPPING_LIST_REDESIGN_PROPOSAL | Proposal (v1) | 📦 superseded (SHOPPING_LIST_UX_V2) | Shopping-list lifecycle redesign | Structural work shipped as P6-01 |
 | STATE_OWNERSHIP_REFACTOR_PROPOSAL | Proposal | ➗ carve-outs | Server-vs-client state ownership refactor | `IMPL_PLAN_STATE_OWNERSHIP.md`; §8 addendum binding |
 
-## 05_investigations — reports (26)
+## 05_investigations — reports (27)
 
 | Doc | Type | State | Purpose/Notes | Evidence |
 |---|---|---|---|---|
+| FULL_CODE_REVIEW_2027-01-02 | Code review | ✅ closed-actioned | Whole codebase at `8ad48a26`: 7 HIGH, 59 MED, 17 LOW | FU-1018 to FU-1037 resolved; Piper pin is FU-1038 |
 | FINALISATION_REVIEW | Senior review record | 🟡 active | 729 `NN-Rk` findings across 20 chunks; §0 = cross-chunk consolidation + Stage-2 opening order + owner decisions | Assembled 2026-10-23 from `finalisation/CHUNK_*`; FU-929 |
 | HELP_CONTENT | Help drafts | ✅ landed 2026-10-29 | 100 help entries + DoraBot deltas, per surface | Built as `web_app/src/help/helpContent.ts` (166 guides, 14 topics, 17 screenshots); DoraBot half → FU-946; was gated on 20-D4 (Help IA) + 11-D1 |
 | HANDROLLED_VS_LIBRARIES | Library audit | ✅ Stage 1 done | 127 verdicts (6 replace/wrap) — PLAN §7 DoD step 5 | Assembled 2026-10-23 from each chunk's §C9 |

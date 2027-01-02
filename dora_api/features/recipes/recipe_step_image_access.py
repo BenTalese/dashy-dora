@@ -31,9 +31,11 @@ class StepImageWrite:
     `image_data_url` is the encoded `data:image/<jpeg|png|webp>;base64,...`
     string the client uploaded. None of the call sites need a separate MIME
     field — the format lives inside the data URL, same as Recipe.image.
+    `image_id` is set for an image the recipe already has, so it keeps its id.
     """
     sequence: int
     image_data_url: str
+    image_id: UUID | None = None
 
 
 def _step_image_table():
@@ -89,6 +91,7 @@ def resolve_step_image_entries(
         ).all()
     }
     writes: list[StepImageWrite] = []
+    kept: set[str] = set()
     for sequence, entry in enumerate(entries):
         if entry.startswith("data:"):
             writes.append(StepImageWrite(sequence=sequence, image_data_url=entry))
@@ -105,7 +108,10 @@ def resolve_step_image_entries(
         writes.append(StepImageWrite(
             sequence=sequence,
             image_data_url=existing[image_id].decode("utf-8"),
+            # Listed twice, the second is a copy with an id of its own.
+            image_id=None if image_id in kept else UUID(image_id),
         ))
+        kept.add(image_id)
     return writes
 
 
@@ -140,7 +146,7 @@ def replace_step_images_for_recipe(
 
     db.session.execute(table.insert(), [
         {
-            "id": uuid4(),
+            "id": write.image_id or uuid4(),
             "recipe_id": recipe_id,
             "sequence": write.sequence,
             "image": write.image_data_url.encode("utf-8"),

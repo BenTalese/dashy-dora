@@ -308,8 +308,8 @@
 
     function onSubmit() {
         if (!canSubmit.value) return;
-        // A picked day is sent as its midday UTC, which is that calendar day
-        // from UTC-11 to UTC+11; an untouched date sends nothing.
+        // A picked day is sent as its midday here, so it stays that day in every
+        // time zone; an untouched date sends nothing.
         const picked = observedDate.value;
         emit('submit', {
             total_price: totalPrice.value as number,
@@ -317,7 +317,7 @@
             unit: unit.value,
             store_id: storeId.value,
             pack_count: isMultipack.value ? (packCount.value as number) : null,
-            observed_at: picked && picked !== initialDate ? `${picked}T12:00:00Z` : null,
+            observed_at: picked && picked !== initialDate ? new Date(`${picked}T12:00:00`).toISOString() : null,
         });
     }
 

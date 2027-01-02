@@ -27,7 +27,6 @@ Two resolution paths:
 """
 import hashlib
 import logging
-import os
 import sys
 import threading
 from pathlib import Path

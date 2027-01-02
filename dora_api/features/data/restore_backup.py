@@ -5,21 +5,20 @@ any error rolls back. Returns a structured summary of what landed, what
 was skipped, and any FK-resolution warnings.
 
 Two modes:
-  - "all_skip_duplicates": import every row whose duplicate-key doesn't
-    collide with an existing row.
-  - "partial": import only the IDs the user selected. Hard-FK targets
-    (locations, groups, recipe collections, parent locations, stock levels)
-    are pulled in transparently. Soft-FK columns to missing targets are
-    nulled with a warning. Required-FK rows whose target is missing are
-    skipped with a warning.
+  - "all_skip_duplicates": import every row that isn't here already.
+  - "partial": import only the rows the user picked, plus what travels with
+    them (`CHILD_LINKS`) and what they need (`PULL_IN`).
 
-Existing PKs are always skipped — we never overwrite. The user's expected
-shape on an existing row is "don't touch it"; rename-on-collide is out of
-scope and would surprise everyone.
+A row that is already here, by id or by its duplicate key, is never
+overwritten. Anything in the file that pointed at it points at the row that
+stayed. A recipe, list, template or plan that is already here also keeps its
+own contents (`ChildLink.is_content`).
 """
 import json
 import logging
 import os
+from collections import Counter
+from dataclasses import asdict, fields
 from typing import Any
 from uuid import UUID
 
@@ -32,21 +31,26 @@ from dora_api.features.data.backup import schema_version_error
 from dora_api.features.data.uploads import staged_path
 from dora_api.features.data._errors import DataError, invalid, respond_to, rolled_back, upload_missing
 from dora_api.features.data.restore_shared import (
-    BACKUP_KEY_BY_TABLE_NAME,
-    CHILD_AUTO_INCLUDE,
-    DUPLICATE_KEY_BY_BACKUP_KEY,
-    HARD_FK_PULL_IN,
-    REMAP_ON_DUPLICATE,
-    REQUIRED_FKS,
-    RESTORE_ORDER,
+    CHILD_LINKS,
+    CONTENT_LINKS,
+    PULL_IN,
     SECTION_BY_BACKUP_KEY,
-    SOFT_FK_NULLABLE,
-    TABLE_NAME_BY_BACKUP_KEY,
-    composite_key,
+    SECTIONS,
+    Section,
     decode_value,
-    primary_key_columns,
+    existing_duplicate_keys,
+    existing_ids,
+    is_link_table,
+    link_targets,
+    number_ingredients,
+    parents_first,
+    row_id,
+    table_for,
+    unique_column_sets,
 )
 from dora_api.features.routers import DATA_ROUTER
+from dora_api.features.substitutes.canonical import canonical_pair
+from dora_api.features.substitutes.metadata import SubstituteMetadata, build_metadata
 from dora_api.infrastructure.api_response import ok
 from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.utils import get_request_body
@@ -59,62 +63,6 @@ MODE_PARTIAL = "partial"
 ALLOWED_MODES = (MODE_ALL_SKIP_DUPLICATES, MODE_PARTIAL)
 
 
-def _join_table_sections() -> list[str]:
-    """Backup keys of the pure join (m2m) tables — every section whose table
-    has a composite primary key. Read off the live metadata so the list can
-    never name a section the catalogue no longer has."""
-    return [
-        key for key, table_name in TABLE_NAME_BY_BACKUP_KEY.items()
-        if len(primary_key_columns(db.metadata.tables[table_name])) > 1
-    ]
-
-
-def _is_blank_key(dup_key: Any) -> bool:
-    """A duplicate key built from an empty name (e.g. the planner's nameless
-    meal plans) collides with every other nameless row, so it identifies no
-    single row to re-point children at."""
-    return dup_key == "" or (isinstance(dup_key, tuple) and "" in dup_key)
-
-
-def validate_fk_maps() -> None:
-    """Fail at import, not at restore time, if an FK-policy map in
-    `restore_shared` names a section or a column that no longer exists.
-
-    The maps are the *policy* layer (which FKs pull parents in, which are
-    nulled, which skip the row); the schema is the *plumbing*. They drift
-    apart silently — `meal_plan_entries.meal_id` and the two `meal_recipes`
-    rows outlived the meals→recipes rework for months — and a stale key
-    is inert at best (a check that never fires) and a 500 at worst
-    (finalisation 18-R1). Same shape as `import_spreadsheet.
-    _validate_import_templates`.
-    """
-    def _check(section: str, column: str | None, where: str) -> None:
-        table_name = TABLE_NAME_BY_BACKUP_KEY.get(section)
-        if table_name is None:
-            raise ValueError(
-                f"restore_shared.{where} names section '{section}', which is not in SECTIONS."
-            )
-        if column is not None and column not in db.metadata.tables[table_name].columns:
-            raise ValueError(
-                f"restore_shared.{where} names column '{section}.{column}', "
-                f"which does not exist on table '{table_name}'."
-            )
-
-    for (section, column), target in HARD_FK_PULL_IN.items():
-        _check(section, column, "HARD_FK_PULL_IN")
-        _check(target, None, "HARD_FK_PULL_IN (target)")
-    for section, column in SOFT_FK_NULLABLE:
-        _check(section, column, "SOFT_FK_NULLABLE")
-    for section, column in REQUIRED_FKS:
-        _check(section, column, "REQUIRED_FKS")
-    for parent, child, child_fk in CHILD_AUTO_INCLUDE:
-        _check(parent, None, "CHILD_AUTO_INCLUDE (parent)")
-        _check(child, child_fk, "CHILD_AUTO_INCLUDE (child)")
-
-
-validate_fk_maps()
-
-
 class RestoreBackupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -125,8 +73,8 @@ class RestoreBackupRequest(BaseModel):
     backup: dict[str, Any] | None = None
     # A UUID, validated here: `staged_path` joins it into a filesystem path.
     upload_id: UUID | None = None
-    # Per-section list of selected IDs (or composite PK tuples encoded as
-    # comma-joined strings for the m2m tables). Only consulted in "partial".
+    # Per-section list of picked row ids, in the form `row_id` gives them.
+    # Only consulted in "partial".
     selection: dict[str, list[str]] = Field(default_factory=dict)
     mode: str = MODE_ALL_SKIP_DUPLICATES
 
@@ -135,6 +83,240 @@ class RestoreSummary(BaseModel):
     created: dict[str, int]
     skipped: dict[str, int]
     warnings: list[str]
+
+
+class _Restore:
+    """One restore in progress: the file's rows, what is already here, and
+    what has been written so far."""
+
+    def __init__(self, backup: dict[str, Any]) -> None:
+        self.rows: dict[str, list[dict[str, Any]]] = {
+            s.backup_key: parents_first(s.backup_key, backup.get(s.backup_key, []))
+            for s in SECTIONS
+        }
+        self.rows["recipe_ingredients"] = number_ingredients(self.rows["recipe_ingredients"])
+        self.links = {s.backup_key: link_targets(s.backup_key) for s in SECTIONS}
+        self.present = self._ids_already_here()
+        self.added: dict[str, set[str]] = {s.backup_key: set() for s in SECTIONS}
+        # File id to existing id, for rows matched by duplicate key. None when
+        # several existing rows match, so there is no one row to point at.
+        self.matched: dict[str, dict[str, str | None]] = {s.backup_key: {} for s in SECTIONS}
+        # Rows left out because they belong to something already here.
+        self.kept_out: dict[str, set[str]] = {s.backup_key: set() for s in SECTIONS}
+        self.cleared_links: Counter = Counter()
+        self.dropped_rows: Counter = Counter()
+        self.unmatched_rows: Counter = Counter()
+
+    def _ids_already_here(self) -> dict[str, set[str]]:
+        wanted: dict[str, set[str]] = {
+            s.backup_key: {
+                str(row["id"]) for row in self.rows[s.backup_key] if row.get("id") is not None
+            }
+            for s in SECTIONS
+        }
+        for backup_key, rows in self.rows.items():
+            for column, target in self.links[backup_key].items():
+                wanted[target].update(str(row[column]) for row in rows if row.get(column) is not None)
+        return {
+            key: set() if is_link_table(key) else existing_ids(key, ids)
+            for key, ids in wanted.items()
+        }
+
+    # ── Partial mode ────────────────────────────────────────────────────
+
+    def keep_only(self, selection: dict[str, list[str]]) -> None:
+        """Narrow the file to the picked rows, their children and the rows
+        they need, repeating until nothing more comes in."""
+        picked = {key: set(selection.get(key, [])) for key in self.rows}
+        by_id = {
+            key: {row_id(key, row): row for row in rows} for key, rows in self.rows.items()
+        }
+        changed = True
+        while changed:
+            before = sum(len(ids) for ids in picked.values())
+            for link in CHILD_LINKS:
+                picked[link.child].update(
+                    child_id for child_id, row in by_id[link.child].items()
+                    if str(row.get(link.column)) in picked[link.parent]
+                )
+            for backup_key, column in PULL_IN:
+                target = self.links[backup_key][column]
+                for picked_id in list(picked[backup_key]):
+                    wanted = str(by_id[backup_key].get(picked_id, {}).get(column))
+                    if wanted in by_id[target] and wanted not in self.present[target]:
+                        picked[target].add(wanted)
+            changed = sum(len(ids) for ids in picked.values()) != before
+
+        # A link between two rows comes along when both ends will be here.
+        for backup_key in self.rows:
+            if not is_link_table(backup_key) or backup_key in CONTENT_LINKS:
+                continue
+            picked[backup_key].update(
+                link_id for link_id, row in by_id[backup_key].items()
+                if all(
+                    str(row.get(column)) in self.present[target] | picked[target]
+                    for column, target in self.links[backup_key].items()
+                )
+            )
+
+        self.rows = {
+            key: [row for row in rows if row_id(key, row) in picked[key]]
+            for key, rows in self.rows.items()
+        }
+
+    # ── Writing ─────────────────────────────────────────────────────────
+
+    def apply(self) -> RestoreSummary:
+        created: dict[str, int] = {}
+        skipped: dict[str, int] = {}
+        for section in SECTIONS:
+            key = section.backup_key
+            created[key] = self._restore_section(section)
+            skipped[key] = len(self.rows[key]) - created[key]
+        return RestoreSummary(created=created, skipped=skipped, warnings=self._warnings())
+
+    def _restore_section(self, section: Section) -> int:
+        rows = self.rows[section.backup_key]
+        if not rows:
+            return 0
+        existing_keys: dict[Any, str | None] = {}
+        if section.duplicate_key_fn is not None:
+            existing_keys = existing_duplicate_keys(
+                section.backup_key,
+                [row.get(section.match_column) for row in rows] if section.match_column else (),
+            )
+        unique_sets = unique_column_sets(section.backup_key)
+        return sum(self._restore_row(section, row, existing_keys, unique_sets) for row in rows)
+
+    def _restore_row(
+        self, section: Section, row: dict[str, Any],
+        existing_keys: dict[Any, str | None], unique_sets: list[tuple[str, ...]],
+    ) -> bool:
+        key = section.backup_key
+        table = table_for(key)
+        file_id = row_id(key, row)
+        if file_id in self.present[key]:
+            return False
+
+        # A column the file doesn't have (an older backup) stays out of the
+        # INSERT, so its default applies rather than an explicit NULL.
+        values = {
+            c.name: decode_value(row[c.name], c.type) for c in table.columns
+            if c.name in row and c.name not in section.excluded_columns
+        }
+        for column, target in self.links[key].items():
+            existing = self.matched[target].get(str(values.get(column)))
+            if existing is not None:
+                values[column] = UUID(existing)
+
+        if section.duplicate_key_fn is not None:
+            duplicate_key = section.duplicate_key_fn(values)
+            if duplicate_key is not None and duplicate_key in existing_keys:
+                existing = existing_keys[duplicate_key]
+                self.matched[key][file_id] = existing
+                if existing is not None:
+                    self.present[key].add(existing)
+                return False
+        if section.match_only:
+            self.unmatched_rows[key] += 1
+            return False
+
+        if self._belongs_to_something_kept(key, row):
+            self.kept_out[key].add(file_id)
+            return False
+        if not self._settle_missing_links(section, table, values):
+            return False
+        if key == "stock_item_substitutes" and not _order_substitute_pair(values):
+            return False
+        if self._already_taken(table, values, unique_sets):
+            return False
+
+        db.session.execute(insert(table).values(**values))
+        self.added[key].add(file_id)
+        self.present[key].add(file_id)
+        return True
+
+    def _belongs_to_something_kept(self, key: str, row: dict[str, Any]) -> bool:
+        link = CONTENT_LINKS.get(key)
+        if link is not None:
+            parent = str(row.get(link.column))
+            if parent in self.matched[link.parent] or (
+                parent in self.present[link.parent] and parent not in self.added[link.parent]
+            ):
+                return True
+        return any(
+            str(row.get(column)) in self.kept_out[target]
+            for column, target in self.links[key].items()
+            if not table_for(key).columns[column].nullable
+        )
+
+    def _settle_missing_links(self, section: Section, table, values: dict[str, Any]) -> bool:
+        """Clear the optional links that lead nowhere. False when the row
+        can't stand without one."""
+        missing = {
+            column: target for column, target in self.links[section.backup_key].items()
+            if values.get(column) is not None and str(values[column]) not in self.present[target]
+        }
+        required = next((c for c in missing if not table.columns[c].nullable), None)
+        if required is None and section.needs_one_of and missing:
+            if all(values.get(c) is None or c in missing for c in section.needs_one_of):
+                required = next(c for c in section.needs_one_of if c in missing)
+        if required is not None:
+            self.dropped_rows[(section.backup_key, missing[required])] += 1
+            return False
+        for column, target in missing.items():
+            values[column] = None
+            self.cleared_links[(section.backup_key, target)] += 1
+        return True
+
+    @staticmethod
+    def _already_taken(table, values: dict[str, Any], unique_sets: list[tuple[str, ...]]) -> bool:
+        """Whether a unique column set (a barcode, a product's one pantry
+        item, a user's one setting per provider) is already in use."""
+        for columns in unique_sets:
+            if any(values.get(c) is None for c in columns):
+                continue
+            taken = db.session.execute(
+                select(table.c[columns[0]]).where(*[table.c[c] == values[c] for c in columns]).limit(1)
+            ).first()
+            if taken is not None:
+                return True
+        return False
+
+    def _warnings(self) -> list[str]:
+        def label(key: str) -> str:
+            return SECTION_BY_BACKUP_KEY[key].label
+
+        def rows(count: int) -> str:
+            return f"{count} row{'' if count == 1 else 's'}"
+
+        return [
+            f"{label(key)}: {rows(count)} skipped. {label(target)} not on this install."
+            for (key, target), count in self.dropped_rows.items()
+        ] + [
+            f"{label(key)}: {rows(count)} restored with a link removed. {label(target)} not on this install."
+            for (key, target), count in self.cleared_links.items()
+        ] + [
+            f"{label(key)}: {rows(count)} skipped. Create a key with the same name, then restore again."
+            for key, count in self.unmatched_rows.items()
+        ]
+
+
+def _order_substitute_pair(values: dict[str, Any]) -> bool:
+    """Put a re-pointed pair back in stored order, turning its ratio round with
+    it. False when both ends are now the same item."""
+    first, second = values["stock_item_a_id"], values["stock_item_b_id"]
+    if first == second:
+        return False
+    a_id, b_id = canonical_pair(first, second)
+    if a_id == first:
+        return True
+    ratio = build_metadata(
+        SubstituteMetadata(**{f.name: values.get(f.name) for f in fields(SubstituteMetadata)}),
+        from_id=first, canonical_a_id=a_id,
+    )
+    values.update(asdict(ratio), stock_item_a_id=a_id, stock_item_b_id=b_id)
+    return True
 
 
 class RestoreBackupHandler:
@@ -169,229 +351,29 @@ class RestoreBackupHandler:
             self._release_claim(claimed, staged, committed)
 
     def _restore(self, request: RestoreBackupRequest, backup: dict) -> RestoreSummary | DataError:
-
-        # ── Validate envelope ─────────────────────────────────────────
         version_error = schema_version_error(backup.get("schema_version"))
         if version_error is not None:
             return invalid(version_error)
         if request.mode not in ALLOWED_MODES:
             return invalid(f"Unknown mode '{request.mode}'.")
-
-        # ── Index backup rows by (key, id) ────────────────────────────
-        rows_by_key: dict[str, list[dict[str, Any]]] = {}
-        rows_by_id: dict[str, dict[Any, dict[str, Any]]] = {}
-        for backup_key, table_name in TABLE_NAME_BY_BACKUP_KEY.items():
-            section = backup.get(backup_key, [])
-            if not isinstance(section, list):
-                return invalid(f"Section '{backup_key}' must be a list.")
-            rows_by_key[backup_key] = section
-            table = db.metadata.tables[table_name]
-            pk_cols = primary_key_columns(table)
-            rows_by_id[backup_key] = {
-                composite_key(row, pk_cols): row for row in section
-            }
-
-        # ── Existing DB state for duplicate + FK checks ───────────────
-        existing_pks: dict[str, set] = {}
-        # duplicate key → the existing row's PK, or None when several existing
-        # rows share the key (no single row to point a child at).
-        existing_dup_keys: dict[str, dict[Any, str | None]] = {}
-        for backup_key, table_name in TABLE_NAME_BY_BACKUP_KEY.items():
-            table = db.metadata.tables[table_name]
-            pk_cols = primary_key_columns(table)
-            # Only the PK columns for presence — every section's whole table
-            # used to be loaded, historic offers included, whether or not the
-            # backup carried a row for it (finalisation 18-R28). Full rows are
-            # read only for the sections that compute a duplicate key.
-            pk_rows = db.session.execute(
-                select(*[table.c[name] for name in pk_cols])
-            ).all()
-            existing_pks[backup_key] = {
-                composite_key(dict(zip(pk_cols, r)), pk_cols) for r in pk_rows
-            }
-            if backup_key in DUPLICATE_KEY_BY_BACKUP_KEY:
-                key_fn = DUPLICATE_KEY_BY_BACKUP_KEY[backup_key]
-                column_names = [c.name for c in table.columns]
-                existing_rows = db.session.execute(select(table)).all()
-                by_dup_key: dict[Any, str | None] = {}
-                for r in existing_rows:
-                    existing_row = {col: r[idx] for idx, col in enumerate(column_names)}
-                    dup_key = key_fn(existing_row)
-                    existing_pk = composite_key(existing_row, pk_cols)
-                    by_dup_key[dup_key] = (
-                        None if dup_key in by_dup_key or len(existing_pk) != 1
-                        else existing_pk[0]
-                    )
-                existing_dup_keys[backup_key] = by_dup_key
-
-        # ── Build the selection set per section ───────────────────────
-        # In "all_skip_duplicates" mode the selection is "everything";
-        # in "partial" it starts from the user's picks and is expanded.
-        selected: dict[str, set] = {k: set() for k in TABLE_NAME_BY_BACKUP_KEY}
-
-        if request.mode == MODE_ALL_SKIP_DUPLICATES:
-            for backup_key, section in rows_by_key.items():
-                table = db.metadata.tables[TABLE_NAME_BY_BACKUP_KEY[backup_key]]
-                pk_cols = primary_key_columns(table)
-                for row in section:
-                    selected[backup_key].add(composite_key(row, pk_cols))
-        else:
-            for backup_key, ids in request.selection.items():
-                if backup_key not in selected:
-                    return invalid(f"Unknown selection section '{backup_key}'.")
-                # IDs come from the SPA as strings; m2m composite IDs come
-                # as "<id>|<id>" so we round-trip the same string here.
-                for raw_id in ids:
-                    selected[backup_key].add((raw_id,) if "|" not in raw_id else tuple(raw_id.split("|")))
-
-            # Children of selected parents ride along.
-            for parent_key, child_key, child_fk_col in CHILD_AUTO_INCLUDE:
-                # Each parent_pk is single-column for the tables in this map.
-                selected_parent_ids = {pk[0] for pk in selected[parent_key]}
-                child_table = db.metadata.tables[TABLE_NAME_BY_BACKUP_KEY[child_key]]
-                child_pk_cols = primary_key_columns(child_table)
-                for row in rows_by_key[child_key]:
-                    if str(row.get(child_fk_col)) in selected_parent_ids:
-                        selected[child_key].add(composite_key(row, child_pk_cols))
-
-            # Hard-FK pull-in: locations, groups, recipe collections, levels,
-            # location parents. Run to fixed point so a deeply nested
-            # location subtree fully expands.
-            changed = True
-            while changed:
-                changed = False
-                for (src_key, fk_col), target_key in HARD_FK_PULL_IN.items():
-                    target_table = db.metadata.tables[TABLE_NAME_BY_BACKUP_KEY[target_key]]
-                    target_pk_cols = primary_key_columns(target_table)
-                    for src_pk in list(selected[src_key]):
-                        src_row = rows_by_id[src_key].get(src_pk)
-                        if src_row is None:
-                            continue
-                        fk_value = src_row.get(fk_col)
-                        if not fk_value:
-                            continue
-                        target_pk = (str(fk_value),)
-                        if target_pk in selected[target_key]:
-                            continue
-                        # Already in DB? Nothing to do.
-                        if target_pk in existing_pks[target_key]:
-                            continue
-                        # Only pull in if the backup actually carries it.
-                        if rows_by_id[target_key].get(target_pk) is None:
-                            continue
-                        selected[target_key].add(target_pk)
-                        changed = True
-
-            # m2m join rows where both endpoints land (in DB or in selection)
-            # ride along automatically. Derived from the catalogue rather than
-            # listed by hand: the hand-written tuple kept `meal_recipes` after
-            # the meals→recipes rework removed that section, so every partial
-            # restore raised `KeyError` here before touching a row
-            # (finalisation 18-R1).
-            for backup_key in _join_table_sections():
-                table = db.metadata.tables[TABLE_NAME_BY_BACKUP_KEY[backup_key]]
-                pk_cols = primary_key_columns(table)
-                for row in rows_by_key[backup_key]:
-                    pk = composite_key(row, pk_cols)
-                    # Both endpoint targets must be either pre-existing or in selection.
-                    endpoints_ok = True
-                    for col in pk_cols:
-                        target_key = self._resolve_fk_target(backup_key, col)
-                        if target_key is None:
-                            continue
-                        target_pk = (str(row.get(col)),)
-                        if (
-                            target_pk not in existing_pks.get(target_key, set())
-                            and target_pk not in selected[target_key]
-                        ):
-                            endpoints_ok = False
-                            break
-                    if endpoints_ok:
-                        selected[backup_key].add(pk)
-
-        # ── Apply in dependency order ─────────────────────────────────
-        created: dict[str, int] = {}
-        skipped: dict[str, int] = {}
-        warnings: list[str] = []
-
-        # FK-target tracker: union of pre-existing PKs and freshly-inserted
-        # ones. Lets a later row find an earlier sibling without round-tripping.
-        present_pks: dict[str, set] = {k: set(v) for k, v in existing_pks.items()}
-        # Backup PK → existing PK for rows skipped as duplicates (same name,
-        # different id), so their children re-point at the row that stayed
-        # instead of having the FK nulled or the row dropped.
-        remapped_pks: dict[str, dict[str, str]] = {k: {} for k in TABLE_NAME_BY_BACKUP_KEY}
+        for section in SECTIONS:
+            if not isinstance(backup.get(section.backup_key, []), list):
+                return invalid(f"Section '{section.backup_key}' must be a list.")
+        for backup_key in request.selection:
+            if backup_key not in SECTION_BY_BACKUP_KEY:
+                return invalid(f"Unknown selection section '{backup_key}'.")
 
         try:
-            for backup_key in RESTORE_ORDER:
-                table = db.metadata.tables[TABLE_NAME_BY_BACKUP_KEY[backup_key]]
-                pk_cols = primary_key_columns(table)
-                created[backup_key] = 0
-                skipped[backup_key] = 0
-
-                for row in rows_by_key[backup_key]:
-                    pk = composite_key(row, pk_cols)
-
-                    if pk not in selected[backup_key]:
-                        continue
-                    if pk in present_pks[backup_key]:
-                        skipped[backup_key] += 1
-                        continue
-                    if backup_key in DUPLICATE_KEY_BY_BACKUP_KEY:
-                        key_fn = DUPLICATE_KEY_BY_BACKUP_KEY[backup_key]
-                        dup_key = key_fn(row)
-                        if dup_key in existing_dup_keys[backup_key]:
-                            existing_pk = existing_dup_keys[backup_key][dup_key]
-                            if (
-                                backup_key in REMAP_ON_DUPLICATE
-                                and existing_pk is not None
-                                and not _is_blank_key(dup_key)
-                            ):
-                                remapped_pks[backup_key][pk[0]] = existing_pk
-                            skipped[backup_key] += 1
-                            continue
-
-                    decoded, row_warnings, skip_row = self._decode_row(
-                        backup_key, table, row, present_pks, remapped_pks
-                    )
-                    warnings.extend(row_warnings)
-                    if skip_row:
-                        skipped[backup_key] += 1
-                        continue
-
-                    # A join row's PK is its FKs, so a remap can turn it into a
-                    # pair that already exists — re-key it after decoding and
-                    # skip the collision instead of tripping the PK.
-                    decoded_pk = composite_key(decoded, pk_cols)
-                    if decoded_pk != pk and decoded_pk in present_pks[backup_key]:
-                        skipped[backup_key] += 1
-                        continue
-                    if backup_key == "product_stock_item_links" and self._product_already_linked(
-                        table, decoded, present_pks[backup_key]
-                    ):
-                        # UNIQUE(product_id): the remapped product is linked to
-                        # another item already.
-                        skipped[backup_key] += 1
-                        continue
-                    if backup_key == "user_llm_providers" and self._provider_already_configured(
-                        table, decoded
-                    ):
-                        # UNIQUE(user_id, provider): the account already has
-                        # its own settings for this provider; keep them.
-                        skipped[backup_key] += 1
-                        continue
-
-                    db.session.execute(insert(table).values(**decoded))
-                    present_pks[backup_key].add(decoded_pk)
-                    created[backup_key] += 1
-
+            restore = _Restore(backup)
+            if request.mode == MODE_PARTIAL:
+                restore.keep_only(request.selection)
+            summary = restore.apply()
             db.session.commit()
         except Exception as exc:  # noqa: BLE001
             db.session.rollback()
             _LOGGER.exception("Restore failed; rolled back.")
             return rolled_back("Restore", exc)
-
-        return RestoreSummary(created=created, skipped=skipped, warnings=warnings)
+        return summary
 
     @staticmethod
     def _read_staged(path) -> tuple[dict | None, DataError | None]:
@@ -418,93 +400,6 @@ class RestoreBackupHandler:
             pass
         except OSError as exc:
             _LOGGER.warning("Could not release staged upload %s: %s", claimed, exc)
-
-    @staticmethod
-    def _resolve_fk_target(backup_key: str, column: str) -> str | None:
-        # Read the FK target from the SQLAlchemy table definition. Returns
-        # the backup_key of the target table, or None for non-FK columns.
-        table = db.metadata.tables[TABLE_NAME_BY_BACKUP_KEY[backup_key]]
-        col = table.columns.get(column)
-        if col is None or not col.foreign_keys:
-            return None
-        target_table_name = next(iter(col.foreign_keys)).column.table.name
-        return BACKUP_KEY_BY_TABLE_NAME.get(target_table_name)
-
-    @staticmethod
-    def _product_already_linked(table, decoded: dict[str, Any], present: set) -> bool:
-        product_id = str(decoded.get("product_id"))
-        return any(pk[1] == product_id for pk in present if len(pk) == 2)
-
-    @staticmethod
-    def _provider_already_configured(table, decoded: dict[str, Any]) -> bool:
-        return db.session.execute(
-            select(table.c.id).where(
-                table.c.user_id == decoded.get("user_id"),
-                table.c.provider == decoded.get("provider"),
-            )
-        ).first() is not None
-
-    def _decode_row(
-        self,
-        backup_key: str,
-        table,
-        row: dict[str, Any],
-        present_pks: dict[str, set],
-        remapped_pks: dict[str, dict[str, str]],
-    ) -> tuple[dict[str, Any], list[str], bool]:
-        """Returns (decoded_row, warnings, skip_row)."""
-        decoded: dict[str, Any] = {}
-        warnings: list[str] = []
-        excluded = SECTION_BY_BACKUP_KEY[backup_key].excluded_columns
-        for col in table.columns:
-            if col.name in excluded:
-                # Never restore excluded columns (e.g. password hashes), even
-                # if a malformed backup somehow carries them.
-                continue
-            if col.name not in row:
-                # An older backup predates this column: leave it out of the
-                # INSERT so its server/column default applies, rather than an
-                # explicit NULL that a NOT NULL default column rejects.
-                continue
-            raw = row.get(col.name)
-            value = decode_value(raw, col.type)
-
-            # FK resolution
-            target_key = self._resolve_fk_target(backup_key, col.name)
-            if target_key is not None and value is not None:
-                remapped = remapped_pks.get(target_key, {}).get(str(value))
-                if remapped is not None:
-                    value = decode_value(remapped, col.type)
-                target_pk = (str(value),)
-                if target_pk not in present_pks.get(target_key, set()):
-                    # Target missing.
-                    if (backup_key, col.name) in SOFT_FK_NULLABLE:
-                        warnings.append(
-                            f"{backup_key}.{col.name}: target {value} not present; "
-                            f"set to null."
-                        )
-                        value = None
-                    elif (backup_key, col.name) in REQUIRED_FKS:
-                        warnings.append(
-                            f"{backup_key} row {row.get('id') or '<m2m>'} skipped: "
-                            f"required {col.name}={value} not present."
-                        )
-                        return decoded, warnings, True
-                    elif col.nullable:
-                        warnings.append(
-                            f"{backup_key}.{col.name}: target {value} not present; "
-                            f"set to null."
-                        )
-                        value = None
-                    else:
-                        warnings.append(
-                            f"{backup_key} row {row.get('id') or '<m2m>'} skipped: "
-                            f"{col.name}={value} not present."
-                        )
-                        return decoded, warnings, True
-
-            decoded[col.name] = value
-        return decoded, warnings, False
 
 
 @DATA_ROUTER.route("/backup/restore", methods=["POST"])

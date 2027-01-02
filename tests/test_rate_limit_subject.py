@@ -126,12 +126,3 @@ def test__rate_limit__WideWindowBucket__SurvivesOtherKeysSweep(monkeypatch):
     assert rate_limit_remaining_seconds("wide", 1, subject="u", window_seconds=900) > 700
     clock[0] += 800.0
     assert rate_limit("wide", 1, subject="u", window_seconds=900) is True
-
-
-def test__rate_limit_reset__OneSubject__DropsOnlyThatBucket():
-    _reset_buckets()
-    assert rate_limit("rst", 1, subject="a") is True
-    assert rate_limit("rst", 1, subject="b") is True
-    auth_helpers.rate_limit_reset("rst", subject="a")
-    assert rate_limit("rst", 1, subject="a") is True
-    assert rate_limit("rst", 1, subject="b") is False

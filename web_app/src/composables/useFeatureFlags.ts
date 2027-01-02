@@ -9,7 +9,7 @@
 // successful PATCH so the cached answer doesn't drift from the row.
 
 import { computed, ref } from 'vue';
-import HealthApiService, { invalidateHealthInfo } from 'src/services/api/healthApiService';
+import { createHealthSetting } from 'src/composables/createSettingLoader';
 
 // Mostly booleans, but `nutrition_mode` publishes a three-state string
 // (2026-08-14) — the install's nutrition depth is a mode, not a flag, and
@@ -18,28 +18,10 @@ import HealthApiService, { invalidateHealthInfo } from 'src/services/api/healthA
 type FeatureFlagMap = Record<string, boolean | string>;
 
 const flagsRaw = ref<FeatureFlagMap>({});
-const loaded = ref(false);
-let inflight: Promise<void> | null = null;
 
-function load(): Promise<void> {
-    if (!inflight) {
-        inflight = new HealthApiService()
-            .getInfoAsync()
-            .then((info) => {
-                flagsRaw.value = { ...info.features };
-            })
-            .catch(() => {
-                // Network failure → leave the previous map intact (likely
-                // empty on first call); consumers will see every flag as
-                // false until the next refresh succeeds. Intentionally a
-                // no-op — we keep whatever flags we already had.
-            })
-            .finally(() => {
-                loaded.value = true;
-            });
-    }
-    return inflight;
-}
+const setting = createHealthSetting((info) => {
+    flagsRaw.value = { ...info.features };
+});
 
 function readFlag(name: string): boolean {
     return !!flagsRaw.value[name];
@@ -55,15 +37,9 @@ function readFlagDefaultOn(name: string): boolean {
 }
 
 export function useFeatureFlags() {
-    void load();
-    function refresh(): Promise<void> {
-        loaded.value = false;
-        inflight = null;
-        invalidateHealthInfo();
-        return load();
-    }
+    void setting.load();
     return {
-        flagsLoaded: loaded,
+        flagsLoaded: setting.loaded,
         // Named-flag computeds keep call sites concise + type-safe at the
         // read site without exposing the raw map shape. Add more as new
         // flags ship — keys here mirror the backend `_feature_flags()` map.
@@ -127,6 +103,6 @@ export function useFeatureFlags() {
             const raw = flagsRaw.value['nutrition_rating_scheme'];
             return raw === 'health_star' || raw === 'nutri_score' ? raw : 'none';
         }),
-        refresh,
+        refresh: setting.refresh,
     };
 }

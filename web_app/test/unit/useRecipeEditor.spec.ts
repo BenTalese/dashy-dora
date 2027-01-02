@@ -25,3 +25,15 @@ describe('buildUpdateCommand step_images', () => {
         expect(cmd.step_images).toBeUndefined();
     });
 });
+
+describe('buildUpdateCommand sections', () => {
+    it('sends them in the order they were moved to', () => {
+        const form = emptyRecipeForm();
+        form.sections = [
+            { client_id: 'sauce', sequence: 1, name: 'Sauce' },
+            { client_id: 'pasta', sequence: 0, name: 'Pasta' },
+        ];
+        const cmd = buildUpdateCommand(form, src, { image: false, stepImages: false });
+        expect(cmd.sections?.map((s) => [s.client_id, s.sequence])).toEqual([['pasta', 0], ['sauce', 1]]);
+    });
+});

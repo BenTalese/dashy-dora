@@ -2,7 +2,8 @@
 
 from flask import request
 
-from dora_api.features.app_settings.clock import household_today
+from dora_api.features.app_settings.clock import household_timezone, household_today
+from dora_api.features.app_settings.household_date import household_date
 from dora_api.features.routers import REPORTS_ROUTER
 from dora_api.infrastructure.api_response import ok
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
@@ -38,7 +39,10 @@ def range_window():
     start = since if since is not None else earliest_activity(repository)
     return ok({
         "range": raw,
-        "start": start.date().isoformat() if start is not None else None,
+        "start": (
+            household_date(start, household_timezone(repository)).isoformat()
+            if start is not None else None
+        ),
         "end": household_today(repository).isoformat(),
         # `range_days` returns None for "all"; the waste report clamps to 365
         # itself and reports the window it actually used, so the client hands it

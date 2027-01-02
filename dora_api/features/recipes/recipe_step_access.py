@@ -121,7 +121,13 @@ def get_steps_for_recipe(recipe_id: UUID) -> list[dict]:
         select(
             ingredients_tbl.c.step_id,
             ingredients_tbl.c.recipe_ingredient_id,
-        ).where(ingredients_tbl.c.step_id.in_(step_ids))
+        )
+        .join(
+            _recipe_ingredient_table(),
+            _recipe_ingredient_table().c.id == ingredients_tbl.c.recipe_ingredient_id,
+        )
+        .where(ingredients_tbl.c.step_id.in_(step_ids))
+        .order_by(_recipe_ingredient_table().c.sequence)
     ).all()
     ing_map: dict[UUID, list[UUID]] = defaultdict(list)
     for step_id, ing_id in ing_rows:

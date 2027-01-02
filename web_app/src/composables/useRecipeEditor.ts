@@ -208,12 +208,15 @@ export function buildUpdateCommand(
         // Sections always ride along with the ingredient replace so a renamed
         // section keeps its rows. Empty array = clear all; rows fall back to
         // the implicit main group via ON DELETE SET NULL on the server.
-        sections: form.sections.map((s, i) => ({
-            client_id: s.client_id,
-            sequence: i,
-            name: (s.name || '').trim() || 'Untitled section',
-        })),
+        sections: [...form.sections]
+            .sort((a, b) => a.sequence - b.sequence)
+            .map((s, i) => ({
+                client_id: s.client_id,
+                sequence: i,
+                name: (s.name || '').trim() || 'Untitled section',
+            })),
     };
+    if (src.revision) command.expected_revision = src.revision;
     if (dirty.image) command.image = form.image;
     if (form.name !== src.name) command.name = form.name;
     if (form.category_id !== src.category_id) command.category_id = form.category_id;

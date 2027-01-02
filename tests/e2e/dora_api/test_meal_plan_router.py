@@ -111,6 +111,40 @@ def test__create_meal_plan__WithEntries__PlanCreatedAndDtoEchoed(api):
     assert _Second["servings"] == 1
 
 
+def test__create_meal_plan__WeekAlreadyPlanned__MealsJoinTheOnePlan(api):
+    """Two devices that both saw an empty week used to make a plan each, and
+    the planner showed only one of them."""
+    _Today = _household_today()
+    _Slot = _slot_names()[0]
+    _Mine, _Theirs = (
+        {"recipe_id": _make_recipe(), "scheduled_for": _Today.isoformat(),
+         "servings": 2, "slot": _Slot}
+        for _ in range(2)
+    )
+    _First = _make_plan(name = "First", entries = [_Mine])
+    _Second = _make_plan(name = "Second", entries = [_Theirs])
+
+    assert _Second["meal_plan_id"] == _First["meal_plan_id"]
+    assert _Second["name"] == "First"
+    assert {e["recipe_id"] for e in _Second["entries"]} == {
+        _Mine["recipe_id"], _Theirs["recipe_id"],
+    }
+
+
+@pytest.mark.parametrize("day", ["0001-01-01", "9999-12-31"])
+def test__planner_routes__FarAwayDate__IsBadRequest(api, day):
+    _Entry = {"recipe_id": str(uuid4()), "scheduled_for": day, "slot": _slot_names()[0]}
+    _Responses = [
+        requests.get(f"{MEAL_PLANS}/suggestions", params = {"week_start": day}),
+        requests.post(MEAL_PLANS, json = {"start_date": day}),
+        requests.post(MEAL_PLANS, json = {
+            "start_date": _household_today().isoformat(), "entries": [_Entry],
+        }),
+        requests.post(f"{MEAL_PLANS}/auto-build", json = {"days": [day], "budget_cap": True}),
+    ]
+    assert [r.status_code for r in _Responses] == [400] * 4
+
+
 def test__create_meal_plan__NoEntries__EmptyPlanCreated(api):
     _Plan = _make_plan()
 

@@ -51,3 +51,6 @@ def configure_db_env() -> None:
     else:
         (_REPO_ROOT / "data").mkdir(parents=True, exist_ok=True)
         os.environ["DORA_DB_PATH"] = str(SQLITE_TEST_DB)
+        # It outranks DORA_DB_PATH. Blanked rather than removed: dora_api loads
+        # .env at import, which would put a removed one straight back.
+        os.environ["DORA_DB_URL"] = ""

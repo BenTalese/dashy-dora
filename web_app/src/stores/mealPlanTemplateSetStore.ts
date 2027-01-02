@@ -1,4 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
+import { createLatestLoad } from 'src/helpers/latestLoad';
 import type { MealPlanTemplateSetSummary } from 'src/models/mealPlanTemplateSet';
 import MealPlanTemplateSetApiService, {
     type CreateMealPlanTemplateSetCommand,
@@ -12,26 +13,31 @@ const api = new MealPlanTemplateSetApiService();
 export const useMealPlanTemplateSetStore = defineStore('mealPlanTemplateSet', () => {
     const sets: Ref<MealPlanTemplateSetSummary[]> = ref([]);
 
-    const getSetsAsync = async () => {
-        sets.value = await api.getAllAsync();
-    };
+    const list = createLatestLoad(() => api.getAllAsync(), (items) => { sets.value = items; });
+    const getSetsAsync = list.refreshAsync;
 
     const createAsync = async (command: CreateMealPlanTemplateSetCommand) => {
         await api.createAsync(command);
-        await getSetsAsync();
+        await list.refreshAfterWriteAsync();
     };
 
     const updateAsync = async (id: string, command: UpdateMealPlanTemplateSetCommand) => {
         await api.updateAsync(id, command);
-        await getSetsAsync();
+        await list.refreshAfterWriteAsync();
     };
 
     const deleteAsync = async (id: string) => {
         await api.deleteAsync(id);
-        await getSetsAsync();
+        await list.refreshAfterWriteAsync();
     };
 
-    return { sets, getSetsAsync, createAsync, updateAsync, deleteAsync };
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        list.reset();
+        sets.value = [];
+    };
+
+    return { sets, getSetsAsync, createAsync, updateAsync, deleteAsync, reset };
 });
 
 if (import.meta.hot) {

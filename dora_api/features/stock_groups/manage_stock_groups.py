@@ -87,7 +87,7 @@ def get_stock_groups():
 # ───── Create ────────────────────────────────────────────────────────────
 
 class CreateStockGroupRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=255)
 
 
@@ -106,11 +106,11 @@ class CreateStockGroupHandler:
         # exist. The repo's `contains` would match substrings; do a strict
         # equality check by normalising in Python.
         existing = self.repository.get(StockGroup).all()
-        normalised = request.name.strip().lower()
+        normalised = request.name.lower()
         if any(g.name.strip().lower() == normalised for g in existing):
             return CreateStockGroupResponse(duplicate=True)
 
-        group = StockGroup(name=request.name.strip())
+        group = StockGroup(name=request.name)
         self.repository.add(group)
         self.repository.save_changes()
         return CreateStockGroupResponse(stock_group_id=group.id)
@@ -137,7 +137,7 @@ def create_stock_group():
 # ───── Rename ────────────────────────────────────────────────────────────
 
 class UpdateStockGroupRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=255)
 
 
@@ -157,7 +157,7 @@ class UpdateStockGroupHandler:
         group: StockGroup | None = self.repository.get(StockGroup).by_id(stock_group_id)
         if group is None:
             return UpdateStockGroupResponse(not_found=True)
-        target = request.name.strip()
+        target = request.name
         normalised = target.lower()
         existing = self.repository.get(StockGroup).all()
         for g in existing:

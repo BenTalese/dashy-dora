@@ -254,6 +254,7 @@
     import { useStockGroupStore } from 'src/stores/stockGroupStore';
     import type { CreateStockItemCommand } from 'src/services/api/stockItemApiService';
     import { useFormErrors } from 'src/composables/useFormErrors';
+    import { toastCaption } from 'src/services/errorHandling/apiErrorHandler';
     import { useLocationStore } from 'src/stores/locationStore';
     import { useStockItemStore } from 'src/stores/stockItemStore';
     import { useStockLevelStore } from 'src/stores/stockLevelStore';
@@ -414,7 +415,7 @@
                     $q.notify({
                         type: 'warning',
                         message: 'Item added, but the barcode was already registered elsewhere.',
-                        caption: regErr instanceof Error ? regErr.message : String(regErr),
+                        caption: toastCaption(regErr),
                     });
                 }
             }

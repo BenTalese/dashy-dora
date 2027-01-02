@@ -12,8 +12,10 @@ from datetime import timedelta
 from uuid import uuid4
 
 import requests
+from sqlalchemy import text
 
-from tests.support import assert_envelope
+from dora_api.app import app, db
+from tests.support import assert_envelope, uuid_bind
 
 BASE = "http://localhost:5170/api"
 MEAL_PLANS = f"{BASE}/meal-plans"
@@ -182,11 +184,6 @@ def test__update__BatchStraddlingTodayWithOneForwardDay__IsAccepted(api):
     """The cook day is past (preserved server-side), so the payload carries just
     one leftover day under the batch's id. That's still a two-day batch — the
     one-member rule used to reject it and freeze the week."""
-    from sqlalchemy import text
-
-    from dora_api.app import app, db
-    from tests.support import uuid_bind
-
     today = _household_today()
     slot = _slot_names()[0]
     recipe = _make_recipe()
@@ -260,6 +257,8 @@ def test__ingredient_demand__is_identical_linked_vs_unlinked(api):
         {"recipe_id": recipe, "scheduled_for": d, "servings": 2, "slot": slot, "cook_key": "c1"}
         for d in days
     ]).json()["meal_plan_id"]
+    linked_demand = _ingredients(linked)
+    requests.delete(f"{MEAL_PLANS}/{linked}")
     unlinked = _create([
         {"recipe_id": recipe, "scheduled_for": d, "servings": 2, "slot": slot}
         for d in days
@@ -268,8 +267,53 @@ def test__ingredient_demand__is_identical_linked_vs_unlinked(api):
     def norm(rows):
         return sorted((r["stock_item_id"], r["total_quantity"], r["unit"]) for r in rows)
 
-    assert norm(_ingredients(linked)) == norm(_ingredients(unlinked)), \
+    assert norm(linked_demand) == norm(_ingredients(unlinked)), \
         "cooking once vs three times must need the same ingredients (Σ-yield model)"
+
+
+def _backdate(entry_id: str, day) -> None:
+    with app.app_context(), db.engine.begin() as conn:
+        conn.execute(
+            text('UPDATE "MealPlanEntry" SET scheduled_for = :d WHERE id = :eid'),
+            {"d": day.isoformat(), "eid": uuid_bind(entry_id)},
+        )
+
+
+def test__ingredient_demand__cooked_batch__later_days_ask_for_nothing(api):
+    requests.patch(APP_SETTINGS, json={"auto_drain_past_meals": True})
+    recipe = _recipe_with_ingredients()
+    today = _household_today()
+    slot = _slot_names()[0]
+    plan = _create([
+        {"recipe_id": recipe, "scheduled_for": (today + timedelta(days=d)).isoformat(),
+         "servings": 2, "slot": slot, "cook_key": "c1"}
+        for d in (0, 1, 2)
+    ]).json()
+    assert _ingredients(plan["meal_plan_id"])
+    cook_day = min(plan["entries"], key=lambda e: e["scheduled_for"])["meal_plan_entry_id"]
+
+    _backdate(cook_day, today - timedelta(days=1))
+    _household_today()  # the day's sweep records the cook
+    assert _ingredients(plan["meal_plan_id"]) == []
+
+    # The cook never happened, so its later days need food again.
+    resp = requests.post(f"{MEAL_PLANS}/reconcile/{cook_day}", json={"verb": "not_cooked"})
+    assert resp.status_code == 200, resp.text
+    assert _ingredients(plan["meal_plan_id"])
+
+
+def test__ingredient_demand__past_meal_not_cooked__asks_for_nothing(api):
+    requests.patch(APP_SETTINGS, json={"auto_drain_past_meals": False})
+    recipe = _recipe_with_ingredients()
+    today = _household_today()
+    plan = _create([{"recipe_id": recipe, "scheduled_for": today.isoformat(),
+                     "servings": 2, "slot": _slot_names()[0]}]).json()
+    entry_id = plan["entries"][0]["meal_plan_entry_id"]
+
+    _backdate(entry_id, today - timedelta(days=1))
+    requests.post(f"{MEAL_PLANS}/reconcile/{entry_id}", json={"verb": "not_cooked"})
+
+    assert _ingredients(plan["meal_plan_id"]) == []
 
 
 # ── builder auto-proposal (§9): Batch households get grouped cooks ──────────

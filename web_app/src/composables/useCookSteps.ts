@@ -26,8 +26,8 @@ export type CookStep = {
     // flicker mid-group). Null when the step is unsectioned.
     sectionName: string | null;
     // Owner feedback 2026-09-01 — the timer the cook *declared* on this
-    // step, in minutes. Only a structured step can carry one; free-text
-    // and photo faces leave it null and fall back to the text sniff.
+    // step, in minutes. Only a structured step can carry one; free text
+    // leaves it null and falls back to the text sniff.
     timerMinutes: number | null;
 };
 
@@ -57,8 +57,10 @@ function usesStructuredSteps(recipe: CookStepSource | null): boolean {
 
 /** Flatten a recipe's method into the linear sequence cook mode steps
  *  through. Pure — the spec pins ordering, section inheritance and the
- *  free-text fallback. */
+ *  free-text fallback. A photo method has no written steps to step through:
+ *  any text on the recipe belongs to a mode that isn't showing. */
 export function flattenCookSteps(recipe: CookStepSource | null): CookStep[] {
+    if (recipe?.steps_mode === 'image') return [];
     const structured = recipe?.steps ?? [];
     const sectionById = new Map(
         (recipe?.sections ?? []).map((s) => [s.section_id, s]),
@@ -128,6 +130,18 @@ export function flattenCookSteps(recipe: CookStepSource | null): CookStep[] {
     }));
 }
 
+/** Finds `name` as whole words, singular or plural: "egg" in "eggs", never in
+ *  "eggplant". */
+function wholeWordPattern(name: string): RegExp {
+    const word = name.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let forms = `${word}(?:e?s)?`;
+    if (/[^aeiou]y$/i.test(word)) forms = `${word.slice(0, -1)}(?:y|ies)`;
+    else if (/ies$/i.test(word)) forms = `${word.slice(0, -3)}(?:ies|ie|y)`;
+    else if (/(?:o|ch|sh|x|z|ss)es$/i.test(word)) forms = `${word.slice(0, -2)}(?:es)?`;
+    else if (/[^s]s$/i.test(word)) forms = `${word}?`;
+    return new RegExp(`(?:^|[^\\p{L}\\p{N}])${forms}(?![\\p{L}\\p{N}])`, 'iu');
+}
+
 // per-step highlight. Structured recipes use the step's
 // own `ingredient_ids` / `tool_ids` lists; unstructured recipes fall
 // back to matching ingredient names inside the step text (same logic
@@ -142,7 +156,6 @@ export function stepIngredientIds(
         return new Set(step.ingredientIds);
     }
     // Unstructured fallback — text match.
-    const text = step.text.toLowerCase();
     const matched = new Set<string>();
     for (const ing of ingredients) {
         // Chunk 4 — unlinked ingredients have no stock_item_name.
@@ -151,25 +164,46 @@ export function stepIngredientIds(
         // A recipe that calls its cheese "cheddar" says "cheddar" in
         // its steps, so the chosen name is tried as well as the item's.
         const names = [ing.label, ing.stock_item_name ?? ing.raw_text];
-        if (names.some((n) => n && text.includes(n.toLowerCase()))) {
+        if (names.some((n) => n?.trim() && wholeWordPattern(n).test(step.text))) {
             matched.add(ing.recipe_ingredient_id);
         }
     }
     return matched;
 }
 
-/** The old whole-app behaviour: read a duration out of the step's prose.
- *  Kept, because it is the only thing a free-text or photo method can
- *  offer — there is nowhere on a line of prose to record "this step is
- *  timed". Now a *fallback*, not the mechanism.
+const FRACTIONS: Record<string, number> = { '½': 0.5, '¼': 0.25, '¾': 0.75, '⅓': 1 / 3, '⅔': 2 / 3 };
+
+/** "2", "1.5", "½", "1½", "1 1/2". */
+const AMOUNT = String.raw`(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:\.\d+)?\s*[½¼¾⅓⅔]?|[½¼¾⅓⅔])`;
+const HOURS = String.raw`(?:hours?|hrs?|h(?![a-z]))`;
+const MINUTES = String.raw`(?:minutes?|mins?|m(?![a-z]))`;
+/** Hours with optional minutes after them, or minutes alone. */
+const DURATION = new RegExp(
+    String.raw`${AMOUNT}\s*-?\s*${HOURS}(?:\s*(?:,|and|&)?\s*${AMOUNT}\s*-?\s*${MINUTES})?`
+    + String.raw`|${AMOUNT}\s*-?\s*${MINUTES}`,
+    'i',
+);
+
+function readAmount(text: string): number {
+    const glyph = FRACTIONS[text.slice(-1)];
+    if (glyph !== undefined) return (parseFloat(text) || 0) + glyph;
+    return text.split(/\s+/).reduce((sum, part) => {
+        const [top, bottom] = part.split('/').map(Number);
+        return sum + (bottom ? top! / bottom : top!);
+    }, 0);
+}
+
+/** The first duration in the step's prose: "1 hour 30 minutes" is 90.
+ *  Kept, because it is the only thing a free-text method can offer: there is
+ *  nowhere on a line of prose to record "this step is timed". Now a
+ *  *fallback*, not the mechanism.
  */
 export function sniffTimerMinutes(stepText: string): number | null {
-    const text = stepText.toLowerCase();
-    const minMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:minutes?|mins?|m\b)/);
-    if (minMatch) return parseFloat(minMatch[1]!);
-    const hourMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h\b)/);
-    if (hourMatch) return parseFloat(hourMatch[1]!) * 60;
-    return null;
+    const match = DURATION.exec(stepText);
+    if (!match) return null;
+    const [, hours, minutesAfter, minutes] = match;
+    const total = (hours ? readAmount(hours) * 60 : 0) + readAmount(minutesAfter ?? minutes ?? '0');
+    return total > 0 ? Math.round(total * 100) / 100 : null;
 }
 
 export function useCookSteps(recipe: Ref<Recipe | null>, currentStepIndex: Ref<number>) {

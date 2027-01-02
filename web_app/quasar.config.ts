@@ -316,17 +316,18 @@ export default defineConfig((ctx): any => {
                 // IMPL_PLAN_RECIPE_IMPORTER §Chunk 6 — PWA share target.
                 // Installed on Android, Dashy Dora shows up in the system
                 // Share sheet on any recipe page; sharing hands us the
-                // page's title/text/url, and we land on /cookbook, which
-                // reads the query params and auto-opens the paste import
-                // dialog pre-filled with the shared content. GET-mode
-                // (URL query params) because Workbox's service worker
-                // doesn't need to intercept a POST body — the SPA route
-                // just reads `?share_text=…&share_url=…&share_title=…`.
+                // page's title/text/url, and we land on the cookbook, which
+                // auto-opens the paste import dialog pre-filled with them.
+                // GET-mode (URL query params) because Workbox's service
+                // worker doesn't need to intercept a POST body. The browser
+                // writes the query before the `#`; `shareTargetUrl.ts` moves
+                // it to where the router reads it.
+                // Routing is hash-based, so every URL here starts `/#/`.
                 // No new route: RecipesOverview owns the create-from-
                 // imported flow already, so anything else would just
                 // duplicate it.
                 json.share_target = {
-                    action: '/cookbook',
+                    action: '/#/cookbook',
                     method: 'GET',
                     params: {
                         title: 'share_title',
@@ -338,7 +339,7 @@ export default defineConfig((ctx): any => {
                     {
                         name: 'Primary shopping list',
                         short_name: 'Primary list',
-                        url: '/shopping-lists?open=primary',
+                        url: '/#/shopping-lists',
                         icons: [{ src: 'icons/web-app-manifest-192x192.png', sizes: '192x192' }],
                     },
                     {
@@ -349,7 +350,7 @@ export default defineConfig((ctx): any => {
                         // no primary is configured.
                         name: 'Shop now (primary)',
                         short_name: 'Shop now',
-                        url: '/shop-now',
+                        url: '/#/shop-now',
                         icons: [{ src: 'icons/web-app-manifest-192x192.png', sizes: '192x192' }],
                     },
                     // FU-340 — "Scan a barcode" PWA shortcut retired along
@@ -362,7 +363,7 @@ export default defineConfig((ctx): any => {
                     {
                         name: 'Add a stock item',
                         short_name: 'Add item',
-                        url: '/stock?new=1',
+                        url: '/#/stock?create=1',
                         icons: [{ src: 'icons/web-app-manifest-192x192.png', sizes: '192x192' }],
                     },
                 ];

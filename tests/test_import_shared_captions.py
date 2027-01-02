@@ -130,3 +130,8 @@ def test__ingredient_name__drops_the_amount(row, name):
 ])
 def test__quantity__a_unit_never_eats_the_front_of_a_word(line, expected):
     assert _parse_qty_unit(line) == expected
+
+
+def test__ingredients_on_one_line__a_comma_inside_a_number_does_not_split():
+    result = parse_recipe_from_text("Bread\nIngredients: 1,000 g flour, 2 eggs, 1 tsp salt")
+    assert [i.quantity for i in result.ingredients] == [1000.0, 2.0, 1.0]

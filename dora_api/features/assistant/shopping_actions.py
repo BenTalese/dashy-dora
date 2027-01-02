@@ -23,6 +23,7 @@ from dora_api.domain.entities.shopping_list import ShoppingList
 from dora_api.domain.entities.stock_item import StockItem
 from dora_api.features.shopping_lists.manage_shopping_list_lines import (
     AddLineHandler, AddLineRequest)
+from dora_api.infrastructure.utils import pluralize
 from dora_api.features.shopping_lists.quick_add_target_resolver import \
     resolve_quick_add_target
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
@@ -86,6 +87,18 @@ def _primary_list(repo: SqlAlchemyRepository) -> ShoppingList | None:
     return next((l for l in lists if l.id == outcome.target_list_id), None)
 
 
+def describe_adds(added: int, already: int, failed: str | None, list_name: str) -> str:
+    """What an add really did. `failed` says what didn't go on."""
+    parts: list[str] = []
+    if added:
+        parts.append(f"Done. Added {added} {pluralize(added, 'item')} to {list_name}.")
+    if already:
+        parts.append(f"{already} {'was' if already == 1 else 'were'} already there.")
+    if failed:
+        parts.append(f"I couldn't add {failed}.")
+    return " ".join(parts) or "Nothing to add."
+
+
 def resolve_add_plan(raw_items: Any) -> dict[str, Any]:
     """Build a (non-mutating) plan for adding items to the primary list."""
     repo = SqlAlchemyRepository()
@@ -138,6 +151,7 @@ def commit_add(shopping_list_id: UUID, resolved_items: list[dict[str, Any]]) -> 
                 quantity=quantity if quantity is not None else 1,
             )
         except (ValueError, TypeError):
+            missing += 1
             continue
         response = handler.handle(request, shopping_list_id)
         if response.list_done:

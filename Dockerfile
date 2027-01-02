@@ -47,20 +47,20 @@ RUN pip install --no-cache-dir -r requirements-ocr.txt
 
 # ── Frontend deps. Critical: install inside /app/web_app so `quasar build`
 #    can find node_modules there. We copy the WHOLE frontend project (not just
-#    package*.json) before `npm install` because @quasar/app-vite runs
+#    package*.json) before `npm ci` because @quasar/app-vite runs
 #    `quasar prepare` as an npm `postinstall` hook, which aborts unless the
 #    Quasar project files (quasar.config.js, src/) are already present. Trade-
-#    off: editing any frontend file now busts the npm-install cache layer —
+#    off: editing any frontend file now busts the npm-ci cache layer,
 #    acceptable for a self-host image built infrequently. `.dockerignore`
 #    excludes node_modules/dist so the host's aren't dragged in.
 #    FU-861: quasar.config.ts reads CURRENT_VERSION from the backend's
 #    version_info.py, and `quasar prepare` loads that config during the
 #    postinstall above — so that one file must be in place before
-#    `npm install`. (Only this file, so backend edits don't bust the layer.) ─
+#    `npm ci`. (Only this file, so backend edits don't bust the layer.) ─
 COPY dora_api/features/help/version_info.py /app/dora_api/features/help/version_info.py
 WORKDIR /app/web_app
 COPY web_app/ ./
-RUN npm install
+RUN npm ci
 
 # ── Rest of the source (backend etc.). `.dockerignore` excludes node_modules
 #    so this COPY doesn't wipe the install above. ──────────────────────────
@@ -104,12 +104,10 @@ COPY nginx.conf /etc/nginx/conf.d/dora.conf
 WORKDIR /app
 EXPOSE 5170 5174
 
-# D1: container-level healthcheck. Hits nginx's lightweight /healthz
-# (doesn't exercise the Python APIs, so a wedged API doesn't fail the
-# whole container — the SPA still serves while you debug). Tweak with
-# `compose.yml > healthcheck:` for stricter probes.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD curl --fail --silent http://localhost:5174/healthz || exit 1
+# Asks the API for its health through nginx, so it fails if either is down.
+# The start period covers the migrations an upgrade runs before serving.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
+    CMD curl --fail --silent --output /dev/null http://localhost:5174/api/health || exit 1
 
 COPY startup.sh /usr/local/bin/startup.sh
 RUN chmod +x /usr/local/bin/startup.sh

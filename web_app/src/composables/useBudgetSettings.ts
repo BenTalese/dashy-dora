@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue';
-import HealthApiService, { invalidateHealthInfo } from 'src/services/api/healthApiService';
+import { createHealthSetting } from 'src/composables/createSettingLoader';
 import type { BudgetPeriod } from 'src/models/auth';
 
 // Install-wide household grocery budget, read from /api/health `budget_policy`.
@@ -15,49 +15,27 @@ import type { BudgetPeriod } from 'src/models/auth';
 
 const amount = ref<number | null>(null);
 const period = ref<BudgetPeriod>('weekly');
-const loaded = ref(false);
-let inflight: Promise<void> | null = null;
 
-function load(): Promise<void> {
-    if (!inflight) {
-        inflight = new HealthApiService()
-            .getInfoAsync()
-            .then((info) => {
-                const server = info.budget_policy;
-                if (!server) return;
-                const raw = server.amount;
-                amount.value =
-                    typeof raw === 'number' && Number.isFinite(raw) && raw > 0
-                        ? raw
-                        : null;
-                period.value = server.period === 'monthly' ? 'monthly' : 'weekly';
-            })
-            .catch(() => {
-                // Health probe failure ⇒ keep the conservative defaults (no
-                // budget, weekly). Nothing breaks.
-            })
-            .finally(() => {
-                loaded.value = true;
-            });
-    }
-    return inflight;
-}
+const setting = createHealthSetting((info) => {
+    const server = info.budget_policy;
+    if (!server) return;
+    const raw = server.amount;
+    amount.value = typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : null;
+    period.value = server.period === 'monthly' ? 'monthly' : 'weekly';
+});
 
 /** Force-reload the household budget from the server. The Money settings page
  *  calls this after saving so every budget reader stays coherent. */
 export function refreshBudgetPolicy(): Promise<void> {
-    loaded.value = false;
-    inflight = null;
-    invalidateHealthInfo();
-    return load();
+    return setting.refresh();
 }
 
 export function useBudgetSettings() {
-    void load();
+    void setting.load();
     return {
         budgetAmount: computed(() => amount.value),
         budgetPeriod: computed(() => period.value),
-        budgetPolicyLoaded: computed(() => loaded.value),
+        budgetPolicyLoaded: setting.loaded,
         refreshBudgetPolicy,
     };
 }

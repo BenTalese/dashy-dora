@@ -52,6 +52,10 @@ class MealPlanReconcileReceipt(BaseEntity):
     resolved_by_user_id: UUID | None = None
     resolved_at: datetime | None = None
     note: str | None = None
+    # Portions this meal really holds from the recipe's pool, which can be
+    # fewer than planned (0 when none). Null only on a receipt from before this
+    # was recorded.
+    drained_servings: int | None = None
 
     class Fields(BaseEntity.Fields):
         MEAL_PLAN_ENTRY_ID = "meal_plan_entry_id"
@@ -63,3 +67,4 @@ class MealPlanReconcileReceipt(BaseEntity):
         RESOLVED_AT = "resolved_at"
         NOTE = "note"
         CREATED_AT = "created_at"
+        DRAINED_SERVINGS = "drained_servings"

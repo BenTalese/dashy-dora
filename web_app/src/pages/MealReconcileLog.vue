@@ -91,6 +91,7 @@
     import { ICONS } from 'src/style/icons';
     import { formatDate as formatLocaleDate } from 'src/composables/useDateFormat';
     import BaseButton from 'src/components/BaseButton.vue';
+    import { describeApiError } from 'src/services/errorHandling/apiErrorHandler';
     import { computed, onMounted, ref } from 'vue';
     import MealPlanApiService, {
         type ReconcileEntry,
@@ -157,7 +158,7 @@
             entries.value = page.entries;
             nextCursor.value = page.next_cursor;
         } catch (err) {
-            error.value = err instanceof Error ? err.message : String(err);
+            error.value = describeApiError(err) || "Couldn't load the log.";
         } finally {
             loading.value = false;
         }
@@ -174,7 +175,7 @@
             entries.value.push(...page.entries);
             nextCursor.value = page.next_cursor;
         } catch (err) {
-            error.value = err instanceof Error ? err.message : String(err);
+            error.value = describeApiError(err) || "Couldn't load the log.";
         } finally {
             loading.value = false;
         }

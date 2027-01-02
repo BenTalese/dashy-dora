@@ -234,7 +234,8 @@ def _cook_row(recipe_id, name, meals=1, occurred_at=None):
 @pytest.mark.unit
 class TestMealsCookedGrouping:
     def _run(self, rows, total_recipes: int = 0) -> dict:
-        from dora_api.features.reports.memory import MealsCookedHandler
+        from zoneinfo import ZoneInfo
+        from dora_api.features.reports import memory
 
         class _Res:
             def __init__(self, rows, scalar=None):
@@ -268,8 +269,10 @@ class TestMealsCookedGrouping:
                 return _Res(rows)
 
         stub_repo = SimpleNamespace(session=_Session())
-        # Constructor injection — no patch.object needed.
-        return MealsCookedHandler(stub_repo).handle(None, 10)
+        today = datetime.now(timezone.utc).date()
+        with patch.object(memory, "household_today", return_value=today), \
+             patch.object(memory, "household_timezone", return_value=ZoneInfo("UTC")):
+            return memory.MealsCookedHandler(stub_repo).handle(None, 10)
 
     def test__empty_input_returns_zeros(self):
         out = self._run([])

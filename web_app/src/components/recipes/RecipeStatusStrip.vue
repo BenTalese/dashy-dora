@@ -151,7 +151,7 @@
     const $q = useQuasar();
     const recipeStore = useRecipeStore();
     const stockItemStore = useStockItemStore();
-    const { recipe, compact, missingIngredients, expiringItems, loadRecipe } = useRecipeDetail();
+    const { recipe, compact, missingIngredients, expiringItems, refreshPantryFacts } = useRecipeDetail();
     const { moneyEnabled } = useMoneyEnabled();
     const { batchEnabled } = useBatchEnabled();
     const { addStockItemsToList } = useShoppingListActions();
@@ -265,7 +265,7 @@
         adjusting.value = true;
         try {
             await recipeStore.adjustMealsAsync(recipe.value.recipe_id, delta);
-            await loadRecipe();
+            await refreshPantryFacts();
         } catch (err) {
             if (!isAlreadyNotified(err)) {
                 $q.notify({ type: 'negative', message: 'Could not update meals.', caption: toastCaption(err) });

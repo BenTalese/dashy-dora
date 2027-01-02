@@ -23,7 +23,8 @@ Boot sequence:
     7. Seed detected bundle paths (piper binary + voices dir) into the
        `AppSetting` row when they're empty — FU-333 Bucket B strict
        (no env fallback: the resolver reads only from the DB).
-    8. Launch the SPA in the user's default browser.
+    8. Start the scheduled jobs (`dora_api/jobs.py`), then launch the SPA
+       in the user's default browser.
     9. Stay up until Quit: the tray icon's menu where the desktop shows
        one, Quit Dora in Settings → About everywhere
        (`features/desktop/quit_desktop.py`), or a shutdown signal.
@@ -380,6 +381,8 @@ def main() -> int:
     # time any `from dora_api...` module runs.
     from dora_api.app import app as dora_app
     from dora_api.features.desktop.quit_desktop import set_quit_handler
+    from dora_api.infrastructure.profile import is_test
+    from dora_api.jobs import start_scheduler
     from dora_api.startup import init_db, register_routers
 
     init_db(is_test_env=False)
@@ -421,6 +424,8 @@ def main() -> int:
     signal.signal(signal.SIGINT, lambda *_: quit_app())
     signal.signal(signal.SIGTERM, lambda *_: quit_app())
 
+    scheduler = None if is_test() else start_scheduler(cleanup_now=True)
+
     log.info("Opening %s in the default browser", base_url)
     _open_browser(base_url)
 
@@ -434,6 +439,8 @@ def main() -> int:
                 tray = None
         stop.wait()
     finally:
+        if scheduler is not None:
+            scheduler.shutdown(wait=False)
         log.info("Shutting Flask server down")
         dora_server.shutdown()
         dora_thread.join(timeout=5)

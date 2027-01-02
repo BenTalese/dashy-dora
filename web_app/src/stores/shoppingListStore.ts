@@ -4,6 +4,7 @@ import type {
     ShoppingListSummary
 } from 'src/models/shoppingList';
 import ShoppingListApiService from 'src/services/api/shoppingListApiService';
+import { describeApiError } from 'src/services/errorHandling/apiErrorHandler';
 import { computed, readonly, ref } from 'vue';
 
 const api = new ShoppingListApiService();
@@ -54,7 +55,7 @@ export const useShoppingListStore = defineStore('shoppingList', () => {
             // `loadError` silently and the UI rendered nothing useful,
             // which read as a "blank screen" bug.
             console.error('[shoppingListStore] refreshAsync failed', err);
-            loadError.value = err instanceof Error ? err.message : String(err);
+            loadError.value = describeApiError(err) || 'Try again in a moment.';
         } finally {
             if (requestId === latestRequestId) loading.value = false;
         }
@@ -87,6 +88,17 @@ export const useShoppingListStore = defineStore('shoppingList', () => {
         return inflight ? settledAsync() : refreshAsync();
     };
 
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        latestRequestId += 1;
+        inflight = null;
+        hydrated = false;
+        summaries.value = [];
+        membership.value = null;
+        loading.value = false;
+        loadError.value = null;
+    };
+
     return {
         summaries: readonly(summaries),
         membership: readonly(membership),
@@ -96,7 +108,8 @@ export const useShoppingListStore = defineStore('shoppingList', () => {
         quickAddTargetSummary,
         nextUpSummary,
         refreshAsync,
-        ensureLoadedAsync
+        ensureLoadedAsync,
+        reset,
     };
 });
 

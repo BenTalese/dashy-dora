@@ -17,10 +17,10 @@ live together in one file. Endpoints:
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List
+from typing import Annotated, List
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import func, select
 
 from dora_api.app import db
@@ -44,6 +44,7 @@ from dora_api.infrastructure.api_response import (business_rule_violation,
 from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.utils import get_request_body
 from dora_api.persistence.field import EntityField
+from dora_api.persistence.row_lock import serialise_on
 from dora_api.persistence.uuid_key import uuid_key
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from dora_api.infrastructure.ports import Repository
@@ -230,9 +231,15 @@ class CreateTemplateLineInput(BaseModel):
     quantity: int | None = Field(default=1, ge=0)
 
 
+# Trimmed before the length check, so a name of spaces is refused.
+TemplateName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255),
+]
+
+
 class CreateTemplateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: str = Field(min_length=1, max_length=255)
+    name: TemplateName
     lines: List[CreateTemplateLineInput] = Field(default_factory=list)
 
 
@@ -259,7 +266,7 @@ class CreateTemplateHandler:
 
         now = datetime.now(timezone.utc)
         template = ShoppingListTemplate(
-            name = request.name.strip(),
+            name = request.name,
             created_at = now,
             updated_at = now,
         )
@@ -309,7 +316,7 @@ def create_template():
 
 class UpdateTemplateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: str | None = Field(default=None, min_length=1, max_length=255)
+    name: TemplateName | None = None
 
 
 @dataclass(slots=True)
@@ -326,7 +333,7 @@ class UpdateTemplateHandler:
         if template is None:
             return UpdateTemplateResponse(not_found=True)
         if "name" in request.model_fields_set and request.name is not None:
-            template.name = request.name.strip()
+            template.name = request.name
         template.updated_at = datetime.now(timezone.utc)
         self.repository.save_changes()
         return UpdateTemplateResponse()
@@ -594,6 +601,7 @@ class InstantiateTemplateHandler:
         products_on_list: set[UUID] = set()
         next_sequence = 0
         if request.merge_into_list_id is not None:
+            serialise_on(self.repository, ShoppingList, request.merge_into_list_id)
             target = self.repository.get(ShoppingList).by_id(request.merge_into_list_id)
             if target is None:
                 return InstantiateTemplateResponse(target_not_found=True)

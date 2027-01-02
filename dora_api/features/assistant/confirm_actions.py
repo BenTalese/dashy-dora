@@ -10,27 +10,26 @@ Pattern per action:
 
 `status` is one of:
   'ready'         - resolved; payload is sufficient to commit
-  'ambiguous'     - multiple matching entities; `candidates` lists them
+  'ambiguous'     - multiple matching entities; `candidates` lists them all.
+                    Asking again with `args` and the picked candidate's id under
+                    `choice_key` answers it (`/assistant/propose`).
   'not_found'     - nothing matched
   'invalid'       - args don't make sense (bad level name, negative days, etc.)
 
-The frontend treats anything non-'ready' as a non-mutating message and never
-shows a Confirm button; the model's reply text already explains the issue.
+Only 'ready' gets a Confirm button; the summary explains the others.
 """
 import logging
 from datetime import date, timedelta
 from typing import Any, Callable
 from uuid import UUID
 
-
+from dora_api.domain.entities.base_entity import BaseEntity
+from dora_api.domain.locale_format import format_list_label
 from dora_api.features.meal_slots.slot_validation import ordered_slot_names
-from dora_api.features.assistant._name_resolution import (
-    resolve_by_name, stock_item_candidate)
+from dora_api.features.assistant._name_resolution import resolve_by_name
 from dora_api.features.app_settings.access import get_or_create_app_setting
 from dora_api.domain.money import format_money
-from dora_api.features.assistant._limits import MAX_CANDIDATES
 from dora_api.domain.entities.meal_plan import MealPlan
-from dora_api.domain.entities.meal_plan_entry import MealPlanEntry
 from dora_api.domain.entities.recipe import Recipe
 from dora_api.domain.entities.recipe_ingredient import RecipeIngredient
 from dora_api.domain.entities.shopping_list import ShoppingListLine
@@ -39,18 +38,21 @@ from dora_api.domain.entities.stock_level import StockLevel
 from dora_api.domain.entities.stock_location import StockLocation
 from dora_api.domain.stock_status import (StockStatus, is_missing,
                                           level_for_status)
-from dora_api.features.meal_plans.update_meal_plan import (
-    UpdateMealPlanEntryRequest, UpdateMealPlanHandler, UpdateMealPlanRequest)
+from dora_api.features.meal_plans._entry_writes import MealPlanEntryRequest
+from dora_api.features.meal_plans.create_meal_plan import (
+    CreateMealPlanHandler, CreateMealPlanRequest)
+from dora_api.features.meal_plans.plan_dates import check_plan_date
+from dora_api.features.shopping_lists._list_label import list_labeller
 from dora_api.features.shopping_lists.manage_shopping_list_lines import (
     LIST_DONE_REFUSAL, AddLineHandler, AddLineRequest, UpdateLineHandler, UpdateLineRequest)
 from dora_api.features.shopping_lists.trim_to_budget import (
     TrimToBudgetHandler, TrimToBudgetRequest)
-from dora_api.features.app_settings.clock import household_today
+from dora_api.features.app_settings.clock import household_locale, household_today
 # "Primary" is inferred (exactly one active list), never stored. This module
 # used to carry its own copy querying the dropped `is_primary` column, which
 # made tick / add-recipe / trim raise AttributeError on propose
 # (finalisation 11-R1). One resolver, in `shopping_actions`.
-from dora_api.features.assistant.shopping_actions import _primary_list
+from dora_api.features.assistant.shopping_actions import _primary_list, describe_adds
 from dora_api.features.stock_items._level_access import (
     resolve_levels_by_item, resolve_levels_for_recipes)
 from dora_api.features.stock_items.move_stock_item import (
@@ -68,38 +70,84 @@ _LOGGER = logging.getLogger(__name__)
 
 # ── Common helpers ─────────────────────────────────────────────────────
 
-def _find_stock_item(repo: SqlAlchemyRepository, name: str) -> tuple[str, list[StockItem]]:
-    """Returns ('exact'|'fuzzy'|'none', [items])."""
-    return _match_kind(resolve_by_name(
-        lambda: repo.get(StockItem)
-        .include(StockItem.Fields.STOCK_LEVEL)
-        .include(StockItem.Fields.STOCK_LOCATION),
-        StockItem, name,
-    ))
+def _candidate(row: BaseEntity, name: str, detail: str | None = None) -> dict[str, Any]:
+    return {"id": str(row.id), "name": name, "detail": detail}
 
 
-def _match_kind(resolution) -> tuple[str, list]:
-    kind = "exact" if resolution.exact else ("fuzzy" if resolution.matches else "none")
-    return kind, resolution.matches
+def _which_one(
+    summary: str, args: dict, choice_key: str, candidates: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "status": "ambiguous",
+        "summary": f"{summary} Which one?",
+        "args": args,
+        "choice_key": choice_key,
+        "candidates": candidates,
+    }
 
 
-def _resolve_single_item(name: str) -> dict[str, Any] | StockItem:
-    """Resolve a name to a StockItem. Returns a status dict OR the StockItem
+def _resolve_one(
+    args: dict, name_key: str, choice_key: str, entity: type, query: Callable[[], Any],
+) -> list:
+    """The rows `args` could mean: the one the user picked when they've
+    answered a "Which one?", else every row the name matches."""
+    try:
+        picked = UUID(str(args.get(choice_key)))
+    except ValueError:
+        name = str(args.get(name_key) or "").strip()
+        return resolve_by_name(query, entity, name).matches if name else []
+    row = query().by_id(picked)
+    return [row] if row is not None else []
+
+
+def _resolve_single_item(args: dict) -> dict[str, Any] | StockItem:
+    """Resolve the item `args` names. Returns a status dict OR the StockItem
     itself when there's a single match. Caller flips the dict into the
     pending_action when not 'ready'."""
+    name = str(args.get("item_name") or "").strip()
     if not name:
         return {"status": "invalid", "summary": "I didn't catch which item you meant.", "candidates": []}
     repo = SqlAlchemyRepository()
-    kind, matches = _find_stock_item(repo, name)
+    matches: list[StockItem] = _resolve_one(
+        args, "item_name", "stock_item_id", StockItem,
+        lambda: repo.get(StockItem)
+        .include(StockItem.Fields.STOCK_LEVEL)
+        .include(StockItem.Fields.STOCK_LOCATION),
+    )
     if not matches:
         return {"status": "not_found", "summary": f"I don't have anything called \"{name}\" in your stock.", "candidates": []}
     if len(matches) == 1:
         return matches[0]
-    return {
-        "status": "ambiguous",
-        "summary": f"A few items match \"{name}\". Which one?",
-        "candidates": [stock_item_candidate(m) for m in matches[:MAX_CANDIDATES]],
-    }
+    return _which_one(
+        f"A few items match \"{name}\".", args, "stock_item_id",
+        [_candidate(m, m.name, m.stock_location.name if m.stock_location else None) for m in matches],
+    )
+
+
+def _resolve_single_recipe(args: dict, name_key: str, question: str) -> dict[str, Any] | Recipe:
+    """`_resolve_single_item` for a recipe. `question` is what to ask when no
+    name was given."""
+    name = str(args.get(name_key) or "").strip()
+    if not name:
+        return {"status": "invalid", "summary": question, "candidates": []}
+    repo = SqlAlchemyRepository()
+    matches: list[Recipe] = _resolve_one(
+        args, name_key, "recipe_id", Recipe,
+        # Everything a proposer reads, in the one load: a second query for the
+        # ingredients hands back this same instance, still empty (R-032).
+        lambda: repo.get(Recipe)
+        .include(Recipe.Fields.CUISINE)
+        .include(Recipe.Fields.INGREDIENTS)
+        .then_include(RecipeIngredient.Fields.STOCK_ITEM),
+    )
+    if not matches:
+        return {"status": "not_found", "summary": f"No recipe matches \"{name}\".", "candidates": []}
+    if len(matches) == 1:
+        return matches[0]
+    return _which_one(
+        f"A few recipes match \"{name}\".", args, "recipe_id",
+        [_candidate(m, m.name, m.cuisine.name if m.cuisine else None) for m in matches],
+    )
 
 
 # ── update_stock_level ─────────────────────────────────────────────────
@@ -137,7 +185,7 @@ def _resolve_level(repo: SqlAlchemyRepository, level_input: str) -> StockLevel |
 
 
 def propose_update_stock_level(args: dict) -> dict[str, Any]:
-    item_resolved = _resolve_single_item(str(args.get("item_name") or "").strip())
+    item_resolved = _resolve_single_item(args)
     if isinstance(item_resolved, dict):
         return {"type": "update_stock_level", **item_resolved}
     item: StockItem = item_resolved
@@ -151,7 +199,7 @@ def propose_update_stock_level(args: dict) -> dict[str, Any]:
             "summary": f"I'm not sure what level to set {item.name} to. Try 'out', 'low', 'sufficient', or 'well stocked'.",
             "candidates": [],
         }
-    # FU-684 / R-032: the include on `_find_stock_item` isn't enough — an
+    # FU-684 / R-032: the include on `_resolve_single_item` isn't enough: an
     # earlier tool in the same turn can leave this item in the identity map
     # with `stock_level` unset. Resolve the current level by FK.
     current = resolve_levels_by_item(repo, [item]).get(item.id)
@@ -197,7 +245,7 @@ def commit_update_stock_level(payload: dict[str, Any]) -> dict[str, Any]:
 # ── mark_opened / mark_closed ──────────────────────────────────────────
 
 def propose_mark_opened(args: dict) -> dict[str, Any]:
-    item_resolved = _resolve_single_item(str(args.get("item_name") or "").strip())
+    item_resolved = _resolve_single_item(args)
     if isinstance(item_resolved, dict):
         return {"type": "mark_opened", **item_resolved}
     item: StockItem = item_resolved
@@ -246,7 +294,7 @@ _MAX_EXPIRY_PUSH_DAYS = 3650
 
 
 def propose_push_expiry(args: dict) -> dict[str, Any]:
-    item_resolved = _resolve_single_item(str(args.get("item_name") or "").strip())
+    item_resolved = _resolve_single_item(args)
     if isinstance(item_resolved, dict):
         return {"type": "push_expiry", **item_resolved}
     item: StockItem = item_resolved
@@ -321,13 +369,15 @@ def propose_tick_shopping_line(args: dict) -> dict[str, Any]:
                 "summary": "I work on your open shopping list, and that only works when you have exactly one.",
                 "candidates": []}
 
+    list_name = list_labeller(repo)(primary)
+
     # Find lines on the primary list whose stock item name matches.
     lines: list[ShoppingListLine] = repo.get(ShoppingListLine).all(
         EntityField(ShoppingListLine, ShoppingListLine.Fields.SHOPPING_LIST_ID).eq(primary.id)
     )
     if not lines:
         return {"type": "tick_shopping_line", "status": "not_found",
-                "summary": f"Your primary list \"{primary.name}\" is empty.", "candidates": []}
+                "summary": f"\"{list_name}\" is empty.", "candidates": []}
 
     item_ids = list({line.stock_item_id for line in lines})
     items: list[StockItem] = (
@@ -338,28 +388,23 @@ def propose_tick_shopping_line(args: dict) -> dict[str, Any]:
     item_by_id = {it.id: it for it in items}
 
     name_lower = name.lower()
+    picked_line_id = args.get("line_id")
     matching = [
         line for line in lines
         if (item := item_by_id.get(line.stock_item_id)) is not None
-        and name_lower in item.name.lower()
+        and (str(line.id) == picked_line_id if picked_line_id else name_lower in item.name.lower())
     ]
     if not matching:
         return {"type": "tick_shopping_line", "status": "not_found",
-                "summary": f"\"{name}\" isn't on your primary list.", "candidates": []}
+                "summary": f"\"{name}\" isn't on \"{list_name}\".", "candidates": []}
     if len(matching) > 1:
-        return {
-            "type": "tick_shopping_line",
-            "status": "ambiguous",
-            "summary": f"A few \"{name}\" entries on your list. Which?",
-            "candidates": [
-                {
-                    "line_id": str(line.id),
-                    "name": item_by_id[line.stock_item_id].name,
-                    "is_ticked": line.is_ticked,
-                }
-                for line in matching[:MAX_CANDIDATES]
+        return {"type": "tick_shopping_line", **_which_one(
+            f"A few things on your list match \"{name}\".", args, "line_id",
+            [
+                _candidate(line, item_by_id[line.stock_item_id].name, "ticked" if line.is_ticked else None)
+                for line in matching
             ],
-        }
+        )}
     line = matching[0]
     item = item_by_id[line.stock_item_id]
     if untick and not line.is_ticked:
@@ -375,7 +420,7 @@ def propose_tick_shopping_line(args: dict) -> dict[str, Any]:
     return {
         "type": "tick_shopping_line",
         "status": "ready",
-        "summary": f"{verb.capitalize()} {item.name} on \"{primary.name}\"?",
+        "summary": f"{verb.capitalize()} {item.name} on \"{list_name}\"?",
         "payload": {
             "shopping_list_id": str(primary.id),
             "line_id": str(line.id),
@@ -401,12 +446,8 @@ def commit_tick_shopping_line(payload: dict[str, Any]) -> dict[str, Any]:
 
 # ── move_item ──────────────────────────────────────────────────────────
 
-def _find_location(repo: SqlAlchemyRepository, name: str) -> tuple[str, list[StockLocation]]:
-    return _match_kind(resolve_by_name(lambda: repo.get(StockLocation), StockLocation, name))
-
-
 def propose_move_item(args: dict) -> dict[str, Any]:
-    item_resolved = _resolve_single_item(str(args.get("item_name") or "").strip())
+    item_resolved = _resolve_single_item(args)
     if isinstance(item_resolved, dict):
         return {"type": "move_item", **item_resolved}
     item: StockItem = item_resolved
@@ -416,20 +457,17 @@ def propose_move_item(args: dict) -> dict[str, Any]:
         return {"type": "move_item", "status": "invalid",
                 "summary": f"Where should I move {item.name}?", "candidates": []}
     repo = SqlAlchemyRepository()
-    _, locations = _find_location(repo, dest_name)
+    locations: list[StockLocation] = _resolve_one(
+        args, "destination", "location_id", StockLocation, lambda: repo.get(StockLocation),
+    )
     if not locations:
         return {"type": "move_item", "status": "not_found",
                 "summary": f"No location matches \"{dest_name}\".", "candidates": []}
     if len(locations) > 1:
-        return {
-            "type": "move_item",
-            "status": "ambiguous",
-            "summary": f"A few locations match \"{dest_name}\". Which one?",
-            "candidates": [
-                {"location_id": str(l.id), "name": l.name, "kind": l.kind}
-                for l in locations[:MAX_CANDIDATES]
-            ],
-        }
+        return {"type": "move_item", **_which_one(
+            f"A few locations match \"{dest_name}\".", args, "location_id",
+            [_candidate(l, l.name, l.kind) for l in locations],
+        )}
     destination = locations[0]
     if item.stock_location and item.stock_location.id == destination.id:
         return {"type": "move_item", "status": "invalid",
@@ -469,36 +507,30 @@ def commit_move_item(payload: dict[str, Any]) -> dict[str, Any]:
 # ── plan_meal_for_date ────────────────────────────────────────────────
 
 
-def _plan_covering(repo: SqlAlchemyRepository, target: date) -> MealPlan | None:
-    """Find the meal plan whose existing entries straddle the target date.
-    Falls back to the latest plan whose start_date is on/before the target."""
-    plans: list[MealPlan] = (
-        repo.get(MealPlan).include(MealPlan.Fields.ENTRIES).all()
+def _week_plan_start(repo: SqlAlchemyRepository, day: date) -> date:
+    """The start date of the plan for `day`'s week: its Monday, or whatever day
+    the week's existing plan starts on."""
+    monday = day - timedelta(days=day.weekday())
+    plans: list[MealPlan] = repo.get(MealPlan).all(
+        EntityField(MealPlan, MealPlan.Fields.START_DATE).gte(monday)
+        & EntityField(MealPlan, MealPlan.Fields.START_DATE).lte(monday + timedelta(days=6))
     )
-    if not plans:
-        return None
-    covering = [p for p in plans if any(e.scheduled_for == target for e in (p.entries or []))]
-    if covering:
-        return covering[0]
-    # Plans whose start_date is <= target — pick the most recent.
-    earlier = [p for p in plans if p.start_date <= target]
-    if earlier:
-        return max(earlier, key=lambda p: p.start_date)
-    # Otherwise just take the earliest plan and we'll add the entry to it.
-    return min(plans, key=lambda p: p.start_date)
+    return max((p.start_date for p in plans), default=monday)
+
+
+def _day_label(repo: SqlAlchemyRepository, day: date) -> str:
+    return format_list_label(day, household_today(repo), household_locale(repo))
 
 
 def propose_plan_meal_for_date(args: dict) -> dict[str, Any]:
-    name = str(args.get("meal_name") or "").strip()
-    if not name:
-        return {"type": "plan_meal_for_date", "status": "invalid",
-                "summary": "Which meal should I plan?", "candidates": []}
-    date_str = str(args.get("date") or "").strip()
+    recipe = _resolve_single_recipe(args, "meal_name", "Which meal should I plan?")
+    if isinstance(recipe, dict):
+        return {"type": "plan_meal_for_date", **recipe}
     try:
-        scheduled = date.fromisoformat(date_str)
+        scheduled = check_plan_date(date.fromisoformat(str(args.get("date") or "").strip()))
     except ValueError:
         return {"type": "plan_meal_for_date", "status": "invalid",
-                "summary": "I need a date in yyyy-mm-dd format.", "candidates": []}
+                "summary": f"I didn't catch which day to plan {recipe.name} for.", "candidates": []}
     try:
         servings = max(1, int(args.get("servings", 1)))
     except (TypeError, ValueError):
@@ -509,29 +541,11 @@ def propose_plan_meal_for_date(args: dict) -> dict[str, Any]:
     # household's own, so the assistant doesn't assume a "Dinner" exists
     # (the 02-R32 rule).
     slot = str(args.get("slot") or "").strip() or next(iter(ordered_slot_names(repo)), "")
-    recipes = _find_recipe(repo, name)
-    if not recipes:
-        return {"type": "plan_meal_for_date", "status": "not_found",
-                "summary": f"No meal called \"{name}\".", "candidates": []}
-    if len(recipes) > 1:
-        return {
-            "type": "plan_meal_for_date",
-            "status": "ambiguous",
-            "summary": f"A few meals match \"{name}\". Which?",
-            "candidates": [{"recipe_id": str(r.id), "name": r.name} for r in recipes[:MAX_CANDIDATES]],
-        }
-    recipe = recipes[0]
-    plan = _plan_covering(repo, scheduled)
-    if plan is None:
-        return {"type": "plan_meal_for_date", "status": "not_found",
-                "summary": "You don't have a meal plan to add to yet.",
-                "candidates": []}
     return {
         "type": "plan_meal_for_date",
         "status": "ready",
-        "summary": f"Plan {recipe.name} for {slot.lower()} on {scheduled.isoformat()} (×{servings}) in \"{plan.name}\"?",
+        "summary": f"Plan {recipe.name} for {slot.lower()} on {_day_label(repo, scheduled)} (×{servings})?",
         "payload": {
-            "meal_plan_id": str(plan.id),
             "recipe_id": str(recipe.id),
             "meal_name": recipe.name,
             "scheduled_for": scheduled.isoformat(),
@@ -543,47 +557,22 @@ def propose_plan_meal_for_date(args: dict) -> dict[str, Any]:
 
 
 def commit_plan_meal_for_date(payload: dict[str, Any]) -> dict[str, Any]:
-    """Append the requested entry to the target plan. UpdateMealPlanHandler
-    replaces the plan's forward entries, so we resend the existing forward
-    ones and append. Past and consumed entries are preserved server-side and
-    must not be resent (a past one is refused as "in the past"). Each resent
-    row carries its id, batch and fresh flag, so ids don't churn and cook
-    batches survive the edit."""
+    """Add the meal to its own week. The create handler adds to the plan that
+    starts on `start_date`, or makes it, which is how the planner fills an
+    empty week."""
     repo = SqlAlchemyRepository()
-    plan_id = UUID(payload["meal_plan_id"])
-    plan: MealPlan | None = (
-        repo.get(MealPlan)
-        .include(MealPlan.Fields.ENTRIES).then_include(MealPlanEntry.Fields.RECIPE)
-        .by_id(plan_id)
-    )
-    if plan is None:
-        return {"ok": False, "message": "That meal plan doesn't exist anymore."}
-    today = household_today(repo)
-    existing = [
-        UpdateMealPlanEntryRequest(
-            meal_plan_entry_id=e.id,
-            recipe_id=e.recipe.id,
-            scheduled_for=e.scheduled_for,
-            servings=e.servings,
-            slot=e.slot,
-            cook_key=str(e.cook_batch_id) if e.cook_batch_id is not None else None,
-            cook_fresh=e.cook_fresh,
-        )
-        for e in (plan.entries or [])
-        if e.recipe is not None and e.consumed_at is None and e.scheduled_for >= today
-    ]
-    existing.append(UpdateMealPlanEntryRequest(
-        recipe_id=UUID(payload["recipe_id"]),
-        scheduled_for=date.fromisoformat(payload["scheduled_for"]),
-        servings=int(payload["servings"]),
-        slot=payload["slot"],
+    scheduled = check_plan_date(date.fromisoformat(payload["scheduled_for"]))
+    response = CreateMealPlanHandler(repo).handle(CreateMealPlanRequest(
+        start_date=_week_plan_start(repo, scheduled),
+        entries=[MealPlanEntryRequest(
+            recipe_id=UUID(payload["recipe_id"]),
+            scheduled_for=scheduled,
+            servings=int(payload["servings"]),
+            slot=payload["slot"],
+        )],
     ))
-    handler = UpdateMealPlanHandler(SqlAlchemyRepository())
-    response = handler.handle(UpdateMealPlanRequest(entries=existing), meal_plan_id=plan_id)
-    if response.meal_plan_not_found:
-        return {"ok": False, "message": "That meal plan vanished mid-request."}
     if response.missing_recipe_ids:
-        return {"ok": False, "message": "One of the meals couldn't be found."}
+        return {"ok": False, "message": "I couldn't find that recipe. Maybe it was deleted."}
     if response.has_past_entry:
         return {"ok": False, "message": "Can't plan a meal in the past."}
     if response.invalid_slot_message or response.invalid_cook_batch_message:
@@ -591,55 +580,31 @@ def commit_plan_meal_for_date(payload: dict[str, Any]) -> dict[str, Any]:
                 "message": response.invalid_slot_message or response.invalid_cook_batch_message}
     return {
         "ok": True,
-        "message": f"Done. {payload['meal_name']} planned for {payload['slot'].lower()} on {payload['scheduled_for']}.",
+        "message": (
+            f"Done. {payload['meal_name']} is planned for {payload['slot'].lower()} "
+            f"on {_day_label(repo, scheduled)}."
+        ),
     }
 
 
 # ── add_recipe_to_list ────────────────────────────────────────────────
 
-def _find_recipe(repo: SqlAlchemyRepository, name: str) -> list[Recipe]:
-    return resolve_by_name(lambda: repo.get(Recipe), Recipe, name).matches
-
-
 def propose_add_recipe_to_list(args: dict) -> dict[str, Any]:
-    name = str(args.get("recipe_name") or "").strip()
-    if not name:
-        return {"type": "add_recipe_to_list", "status": "invalid",
-                "summary": "Which recipe's ingredients should I add?", "candidates": []}
+    recipe = _resolve_single_recipe(args, "recipe_name", "Which recipe's ingredients should I add?")
+    if isinstance(recipe, dict):
+        return {"type": "add_recipe_to_list", **recipe}
     missing_only = bool(args.get("missing_only", True))
     repo = SqlAlchemyRepository()
-    recipes = _find_recipe(repo, name)
-    if not recipes:
-        return {"type": "add_recipe_to_list", "status": "not_found",
-                "summary": f"No recipe matches \"{name}\".", "candidates": []}
-    if len(recipes) > 1:
-        return {
-            "type": "add_recipe_to_list",
-            "status": "ambiguous",
-            "summary": f"A few recipes match \"{name}\". Which?",
-            "candidates": [{"recipe_id": str(r.id), "name": r.name} for r in recipes[:MAX_CANDIDATES]],
-        }
-    recipe = recipes[0]
     primary = _primary_list(repo)
     if primary is None:
         return {"type": "add_recipe_to_list", "status": "invalid",
-                "summary": "You don't have a primary shopping list set yet.",
+                "summary": "I add to your open shopping list, and that only works when you have exactly one.",
                 "candidates": []}
+    list_name = list_labeller(repo)(primary)
 
-    # Rehydrate ingredients with stock-level info so we know what's missing.
-    full: Recipe | None = (
-        repo.get(Recipe)
-        .include(Recipe.Fields.INGREDIENTS)
-        .then_include(RecipeIngredient.Fields.STOCK_ITEM)
-        .then_include(StockItem.Fields.STOCK_LEVEL)
-        .by_id(recipe.id)
-    )
-    ingredients = (full.ingredients if full else []) or []
-    # FU-684 / R-032: levels by FK, not off the (possibly identity-map-stale)
-    # relationship the include above was meant to populate.
-    levels_by_item = resolve_levels_for_recipes(repo, [full]) if full else {}
+    levels_by_item = resolve_levels_for_recipes(repo, [recipe])
     candidates: list[dict[str, Any]] = []
-    for ing in ingredients:
+    for ing in recipe.ingredients:
         item = ing.stock_item
         if item is None:
             continue
@@ -667,10 +632,10 @@ def propose_add_recipe_to_list(args: dict) -> dict[str, Any]:
     return {
         "type": "add_recipe_to_list",
         "status": "ready",
-        "summary": f"Add {count_phrase} for {recipe.name} to \"{primary.name}\"?",
+        "summary": f"Add {count_phrase} for {recipe.name} to \"{list_name}\"?",
         "payload": {
             "shopping_list_id": str(primary.id),
-            "list_name": primary.name,
+            "list_name": list_name,
             "recipe_name": recipe.name,
             "stock_item_ids": [c["stock_item_id"] for c in candidates],
             "ingredient_names": [c["name"] for c in candidates],
@@ -684,39 +649,27 @@ def commit_add_recipe_to_list(payload: dict[str, Any]) -> dict[str, Any]:
     list_id = UUID(payload["shopping_list_id"])
     added = 0
     already = 0
-    missing = 0
-    for raw in payload.get("stock_item_ids", []) or []:
+    failed: list[str] = []
+    for raw, name in zip(payload["stock_item_ids"], payload["ingredient_names"], strict=True):
         try:
-            response = handler.handle(
-                AddLineRequest(stock_item_id=UUID(str(raw)), quantity=1),
-                shopping_list_id=list_id,
-            )
+            request = AddLineRequest(stock_item_id=UUID(str(raw)), quantity=1)
         except ValueError:
-            # A malformed id in the payload (pydantic's ValidationError is a
-            # ValueError); anything else is a real failure and raises.
-            missing += 1
+            failed.append(name)
             continue
+        response = handler.handle(request, shopping_list_id=list_id)
         if response.list_done:
             # A finished list refuses every line: say so instead of
             # "couldn't be added" per ingredient (FU-969 (4)).
             return {"ok": False, "message": LIST_DONE_REFUSAL}
-        if response.item_not_found or response.list_not_found:
-            missing += 1
-        elif response.already_on_list:
+        if response.already_on_list:
             already += 1
         elif response.line_id is not None:
             added += 1
-    bits: list[str] = []
-    if added:
-        bits.append(f"added {added}")
-    if already:
-        bits.append(f"{already} already there")
-    if missing:
-        bits.append(f"{missing} couldn't be added")
-    detail = ", ".join(bits) if bits else "nothing changed"
+        else:
+            failed.append(name)
     return {
         "ok": added > 0 or already > 0,
-        "message": f"Done. {detail} on {payload['list_name']}.",
+        "message": describe_adds(added, already, ", ".join(failed) or None, payload["list_name"]),
     }
 
 
@@ -734,25 +687,10 @@ def _coerce_positive_int(value: Any, default: int) -> int:
 
 
 def propose_cook_recipe(args: dict) -> dict[str, Any]:
-    name = str(args.get("recipe_name") or "").strip()
-    if not name:
-        return {"type": "cook_recipe", "status": "invalid",
-                "summary": "Which recipe did you cook?", "candidates": []}
+    recipe = _resolve_single_recipe(args, "recipe_name", "Which recipe did you cook?")
+    if isinstance(recipe, dict):
+        return {"type": "cook_recipe", **recipe}
     count = _coerce_positive_int(args.get("meals_cooked"), 1)
-
-    repo = SqlAlchemyRepository()
-    recipes = _find_recipe(repo, name)
-    if not recipes:
-        return {"type": "cook_recipe", "status": "not_found",
-                "summary": f"No recipe matches \"{name}\".", "candidates": []}
-    if len(recipes) > 1:
-        return {
-            "type": "cook_recipe",
-            "status": "ambiguous",
-            "summary": f"A few recipes match \"{name}\". Which?",
-            "candidates": [{"recipe_id": str(r.id), "name": r.name} for r in recipes[:MAX_CANDIDATES]],
-        }
-    recipe = recipes[0]
     suffix = "meal" if count == 1 else "meals"
     return {
         "type": "cook_recipe",
@@ -802,10 +740,9 @@ def _coerce_signed_int(value: Any) -> int | None:
 
 
 def propose_adjust_recipe_meals(args: dict) -> dict[str, Any]:
-    name = str(args.get("recipe_name") or "").strip()
-    if not name:
-        return {"type": "adjust_recipe_meals", "status": "invalid",
-                "summary": "Which recipe's meal count should I adjust?", "candidates": []}
+    recipe = _resolve_single_recipe(args, "recipe_name", "Which recipe's meal count should I adjust?")
+    if isinstance(recipe, dict):
+        return {"type": "adjust_recipe_meals", **recipe}
     # FU-515 B.3 — `_coerce_signed_int` already clamps delta to ±_MAX_DELTA
     # (±999) at the boundary, so a nonsense magnitude can't reach the pool.
     delta = _coerce_signed_int(args.get("delta"))
@@ -814,19 +751,6 @@ def propose_adjust_recipe_meals(args: dict) -> dict[str, Any]:
                 "summary": "I need a non-zero amount, e.g. -1 for 'I ate one' or +2 for 'I have two more'.",
                 "candidates": []}
 
-    repo = SqlAlchemyRepository()
-    recipes = _find_recipe(repo, name)
-    if not recipes:
-        return {"type": "adjust_recipe_meals", "status": "not_found",
-                "summary": f"No recipe matches \"{name}\".", "candidates": []}
-    if len(recipes) > 1:
-        return {
-            "type": "adjust_recipe_meals",
-            "status": "ambiguous",
-            "summary": f"A few recipes match \"{name}\". Which?",
-            "candidates": [{"recipe_id": str(r.id), "name": r.name} for r in recipes[:MAX_CANDIDATES]],
-        }
-    recipe = recipes[0]
     # FU-317 Chunk 2 — preview shares the same floor rule as the write
     # (features/recipes/pool.py). Keep them wired to one authority so
     # a future rule change doesn't drift preview vs commit.
@@ -876,9 +800,10 @@ def propose_trim_list_to_budget(_args: dict) -> dict[str, Any]:
     if primary is None:
         return {
             "type": "trim_list_to_budget", "status": "invalid",
-            "summary": "You don't have a primary shopping list set yet.",
+            "summary": "I trim your open shopping list, and that only works when you have exactly one.",
             "candidates": [],
         }
+    list_name = list_labeller(repo)(primary)
     if current_user_id() is None:
         return {
             "type": "trim_list_to_budget", "status": "invalid",
@@ -890,7 +815,7 @@ def propose_trim_list_to_budget(_args: dict) -> dict[str, Any]:
     if preview is None:
         return {
             "type": "trim_list_to_budget", "status": "invalid",
-            "summary": "I couldn't read your primary list.",
+            "summary": "I couldn't read your shopping list.",
             "candidates": [],
         }
     if preview.budget_target is None:
@@ -906,7 +831,7 @@ def propose_trim_list_to_budget(_args: dict) -> dict[str, Any]:
         return {
             "type": "trim_list_to_budget", "status": "invalid",
             "summary": (
-                f"\"{primary.name}\" is already inside your "
+                f"\"{list_name}\" is already inside your "
                 f"{format_money(preview.budget_target, currency)} remaining, so nothing to trim."
             ),
             "candidates": [],
@@ -916,7 +841,7 @@ def propose_trim_list_to_budget(_args: dict) -> dict[str, Any]:
         return {
             "type": "trim_list_to_budget", "status": "invalid",
             "summary": (
-                f"\"{primary.name}\" is {format_money(preview.overshoot, currency)} over budget "
+                f"\"{list_name}\" is {format_money(preview.overshoot, currency)} over budget "
                 f"but everything on it is either essential or booked for a "
                 f"meal soon, so nothing is safe to cut."
             ),
@@ -932,13 +857,13 @@ def propose_trim_list_to_budget(_args: dict) -> dict[str, Any]:
         "status": "ready",
         "summary": (
             f"Trim {format_money(sum(t.saved for t in preview.trimmed), currency)} off "
-            f"\"{primary.name}\" ({cut_count} item"
+            f"\"{list_name}\" ({cut_count} item"
             f"{'' if cut_count == 1 else 's'}) to fit your "
             f"{format_money(preview.budget_target, currency)} remaining budget?{still_hint}"
         ),
         "payload": {
             "shopping_list_id": str(primary.id),
-            "list_name": primary.name,
+            "list_name": list_name,
         },
         "candidates": [],
     }

@@ -3,6 +3,7 @@ import { Notify } from 'quasar';
 import { useAuthStore } from 'src/stores/authStore';
 import { hasBackendBaseUrl } from 'src/services/api/backendUrl';
 import { isNativePlatform } from 'src/helpers/platform';
+import { shareTargetUrl } from 'src/helpers/shareTargetUrl';
 import { createMemoryHistory, createRouter, createWebHashHistory, createWebHistory, type RouteLocationNormalized } from 'vue-router';
 
 import routes from './routes';
@@ -53,6 +54,10 @@ export default defineRouter(function (/* { store, ssrContext } */) {
         : process.env.VUE_ROUTER_MODE === 'history'
           ? createWebHistory
           : createWebHashHistory;
+
+    // Before the router reads the address: a share from the phone's share sheet.
+    const shareUrl = shareTargetUrl(window.location);
+    if (shareUrl) window.history.replaceState(window.history.state, '', shareUrl);
 
     const ROUTER = createRouter({
         // A8 §3 nav-state policy: scroll position persists on browser

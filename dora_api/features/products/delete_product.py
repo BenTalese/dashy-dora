@@ -10,19 +10,19 @@ delete means something.
 This is the **single** delete path (PF-4). The companion's "unsave" calls this
 same endpoint; there is no companion-specific back door.
 
-What goes with the product, per owner decision D-2 — all of it by FK cascade,
-already in the schema:
+What goes with the product, per owner decision D-2, by FK cascade:
 
 * `ProductOffer` / `ProductHistoricOffer` — the price history *is* the product's
 * `PriceAlert` — an alert on a product that no longer exists has nothing to fire
-* `Barcode` — the row is deleted outright, not orphaned (its CHECK requires one
-  of product/stock item, so nulling the column would be invalid)
+* `Barcode` rows that only name the product. One that also names a pantry item
+  stays on that item.
 * `StockItemProduct` — the link, not the stock item
 
 What survives, per D-4 (FU-883): lines on **finished** shopping lists, which
-keep the product's name via the snapshot frozen at `/finish`. Lines on draft or
-shopping lists are removed. Both handled by `prepare_lines_for_anchor_delete`,
-shared with stock-item delete.
+keep the product's name via the snapshot frozen at `/finish`, and a pantry
+item's own line, which only loses the product. Product-only lines on active
+lists are removed. All handled by `prepare_lines_for_anchor_delete`, shared with
+stock-item delete.
 
 Unlike `delete_stock_item`, nothing blocks: a product is reference data, not
 something a recipe can depend on.
@@ -31,6 +31,9 @@ import logging
 from dataclasses import dataclass
 from uuid import UUID
 
+from sqlalchemy import update
+
+from dora_api.domain.entities.barcode import Barcode
 from dora_api.domain.entities.product import Product
 from dora_api.features.routers import PRODUCT_ROUTER
 from dora_api.features.shopping_lists._line_retention import \
@@ -61,6 +64,12 @@ class DeleteProductHandler:
         # drop its lines from live lists and make sure every surviving
         # historic line can name itself (FU-883).
         prepare_lines_for_anchor_delete(self.repository, product_id=product_id)
+
+        self.repository.session.execute(
+            update(Barcode)
+            .where((Barcode.product_id == product_id) & Barcode.stock_item_id.is_not(None))
+            .values(product_id=None)
+        )
 
         self.repository.remove(_Product)
         self.repository.save_changes()

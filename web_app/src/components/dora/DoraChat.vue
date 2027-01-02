@@ -193,6 +193,33 @@
                         </div>
                     </div>
 
+                    <!-- "Which one?": pick here, or type the answer. -->
+                    <div
+                        v-if="isOpenQuestion(message)"
+                        class="dora-action-card q-mt-sm"
+                    >
+                        <div class="row q-gutter-xs">
+                            <q-chip
+                                v-for="candidate in message.action.candidates.slice(0, MAX_CHOICE_CHIPS)"
+                                :key="candidate.id"
+                                dense
+                                clickable
+                                outline
+                                color="primary"
+                                @click="onPickChoice(message, candidate)"
+                            >
+                                {{ candidate.name
+                                }}<span v-if="candidate.detail"> · {{ candidate.detail }}</span>
+                            </q-chip>
+                        </div>
+                        <div
+                            v-if="message.action.candidates.length > MAX_CHOICE_CHIPS"
+                            class="text-caption dora-text-muted q-mt-xs"
+                        >
+                            And {{ message.action.candidates.length - MAX_CHOICE_CHIPS }} more. Type the name.
+                        </div>
+                    </div>
+
                     <!-- Existing add-to-shopping-list flow: multi-item + chip disambiguation. -->
                     <div
                         v-if="isAddAction(message.action) && !message.action.no_primary"
@@ -374,11 +401,12 @@
     import type { DoraMood } from 'src/components/dora/doraTypes';
     import { useDoraContext } from 'src/composables/useDoraContext';
     import { useQuickAdd } from 'src/composables/useQuickAdd';
-    import { useShoppingListActions } from 'src/composables/useShoppingListActions';
     import { useStockItemActions } from 'src/composables/useStockItemActions';
     import type { AuthenticatedUser } from 'src/models/auth';
     import AssistantApiService, {
         type AddToShoppingListAction,
+        type AssistantReply,
+        type ChoiceCandidate,
         type CommitAddItem,
         type ConfirmAction,
         type ConfirmActionType,
@@ -397,6 +425,10 @@
         runIntent,
         type DoraIntentId
     } from 'src/services/doraIntents';
+    import { matchChoice } from 'src/services/doraChoices';
+    import { describeListAdds, oxfordJoin } from 'src/services/doraListAdds';
+    import ShoppingListApiService from 'src/services/api/shoppingListApiService';
+    import { useMealPlanStore } from 'src/stores/mealPlanStore';
     import { useRecipeStore } from 'src/stores/recipeStore';
     import { useRecipeVocabStore } from 'src/stores/recipeVocabStore';
     import { useShoppingListStore } from 'src/stores/shoppingListStore';
@@ -468,6 +500,9 @@
     const router = useRouter();
     const { context } = useDoraContext(() => props.currentUser);
     const assistantApi = new AssistantApiService();
+    const shoppingListApi = new ShoppingListApiService();
+    const MAX_CHOICE_CHIPS = 6;
+    const NO_TARGET_LIST = 'I add to your open shopping list, and that only works when you have exactly one.';
     // suggestion panel reads from the same store as the
     // launcher badge, so dismissing here updates the badge instantly.
     const suggestionStore = useSuggestionStore();
@@ -510,13 +545,13 @@
     // Reaching for the same composables every other screen uses keeps
     // behaviour (notifications, quantity defaults, error handling) honest.
     const stockActions = useStockItemActions();
-    const { addItems } = useShoppingListActions();
     const { openQuickAdd } = useQuickAdd();
 
     const recipeStore = useRecipeStore();
     // Warmed with the rest so the chat context can name dietary tags.
     const recipeVocabStore = useRecipeVocabStore();
     const stockItemStore = useStockItemStore();
+    const mealPlanStore = useMealPlanStore();
     const stockLevelStore = useStockLevelStore();
     const locationStore = useLocationStore();
     const shoppingListStore = useShoppingListStore();
@@ -838,6 +873,20 @@
         }
     }
 
+    function pushAction(
+        text: string, mood: DoraMood, action: PendingAction, selections: Record<number, string> = {},
+    ) {
+        pushDoraMessage({ text, mood });
+        Object.assign(messages.value[messages.value.length - 1]!, { action, selections });
+    }
+
+    function pushAssistantReply(reply: AssistantReply) {
+        const text = reply.answer ?? '';
+        const mood = (reply.mood as DoraMood) ?? 'happy';
+        if (reply.pending_action) pushAction(text, mood, reply.pending_action);
+        else pushDoraMessage({ text, mood, ...(reply.navigate_to ? { navigateTo: reply.navigate_to } : {}) });
+    }
+
     function qtyLabel(quantity: number | null): string {
         return quantity !== null ? `${quantity} ` : '';
     }
@@ -872,6 +921,72 @@
     }
     function isConfirmAction(action: PendingAction | undefined): action is ConfirmAction {
         return action !== undefined && action.type !== 'add_to_shopping_list';
+    }
+
+    type OpenQuestion = Message & { action: ConfirmAction & { choice_key: string } };
+
+    function isOpenQuestion(message: Message | undefined): message is OpenQuestion {
+        return message !== undefined && !message.done && isConfirmAction(message.action)
+            && message.action.status === 'ambiguous' && message.action.choice_key !== undefined;
+    }
+
+    async function onPickChoice(message: OpenQuestion, candidate: ChoiceCandidate) {
+        messages.value.push({ from: 'user', text: candidate.name });
+        await answerQuestion(message, candidate);
+    }
+
+    async function answerQuestion(message: OpenQuestion, candidate: ChoiceCandidate) {
+        const { type, args, choice_key: choiceKey } = message.action;
+        message.done = true;
+        thinking.value = true;
+        await scrollToBottom();
+        try {
+            pushAssistantReply(await assistantApi.proposeAsync(type, { ...args, [choiceKey]: candidate.id }));
+        } catch (err) {
+            message.done = false;
+            pushDoraMessage({ text: `I couldn't do that. ${describeApiError(err)}`, mood: 'sad' });
+        } finally {
+            thinking.value = false;
+            await scrollToBottom();
+        }
+    }
+
+    /** Take what was typed as the answer to the question Dora just asked.
+     *  False when it isn't one, so it's handled like any other message. */
+    async function answeredByTyping(asked: Message | undefined, text: string): Promise<boolean> {
+        if (asked === undefined || asked.done) return false;
+        if (isAddAction(asked.action)) return pickedByTyping(asked, asked.action, text);
+        if (!isOpenQuestion(asked)) return false;
+        const matches = matchChoice(text, asked.action.candidates);
+        if (matches.length === 0) return false;
+        if (matches.length === 1) {
+            await answerQuestion(asked, matches[0]!);
+            return true;
+        }
+        asked.done = true;
+        pushAction(
+            `${matches.length} of them match "${text}". Which one?`,
+            'searching',
+            { ...asked.action, candidates: matches },
+        );
+        await scrollToBottom();
+        return true;
+    }
+
+    function pickedByTyping(message: Message, action: AddToShoppingListAction, text: string): boolean {
+        const itemIdx = action.items.findIndex(
+            (item, idx) => item.status === 'ambiguous' && !message.selections?.[idx],
+        );
+        if (itemIdx < 0) return false;
+        const matches = matchChoice(text, action.items[itemIdx]!.candidates.map(
+            (c) => ({ id: c.stock_item_id, name: c.name, detail: c.location }),
+        ));
+        if (matches.length !== 1) return false;
+        message.done = true;
+        pushAction(`${matches[0]!.name} it is.`, 'happy', action, {
+            ...message.selections, [itemIdx]: matches[0]!.id,
+        });
+        return true;
     }
 
     function selectCandidate(message: Message, itemIdx: number, stockItemId: string) {
@@ -1008,6 +1123,11 @@
                 invalidateReconcileQueue();
                 return;
             case 'plan_meal_for_date':
+                swallow(mealPlanStore.getMealPlansAsync());
+                recipeStore.invalidateRecipes();
+                usePlannedDemand().invalidate();
+                invalidateReconcileQueue();
+                return;
             case 'adjust_recipe_meals':
                 recipeStore.invalidateRecipes();
                 usePlannedDemand().invalidate();
@@ -1190,6 +1310,17 @@
         }
     }
 
+    /** The add itself. It throws, so a failure is Dora's to explain and never
+     *  reads as done. */
+    async function addToListAsync(listId: string, items: { id: string; name: string }[]) {
+        const result = await shoppingListApi.bulkAddLinesAsync(
+            listId, items.map((i) => ({ stock_item_id: i.id })),
+        );
+        items.forEach((i) => invalidateBuyVerdict(i.id));
+        swallow(shoppingListStore.refreshAsync());
+        return result;
+    }
+
     async function onAddMissingFromRecipe(recipeId: string) {
         thinking.value = true;
         await scrollToBottom();
@@ -1208,24 +1339,21 @@
             const primary = shoppingListStore.quickAddTargetListId;
             if (!primary) {
                 pushDoraMessage({
-                    text:
-                        `You don't have a primary shopping list set yet. Set one and I'll add the ${missing.length} missing ingredient${
-                            missing.length === 1 ? '' : 's'
-                        } in a second.`,
+                    text: NO_TARGET_LIST,
                     mood: 'sad',
                     navigateTo: { path: '/shopping-lists', label: 'Open shopping lists' },
                 });
                 return;
             }
-            await addItems(
-                primary,
-                missing.map((m) => ({ stock_item_id: m.id })),
-            );
+            const result = await addToListAsync(primary, missing);
             pushDoraMessage({
-                text: `Done. Added ${missing.length} missing ingredient${
-                    missing.length === 1 ? '' : 's'
-                } from ${name} to your list.`,
-                mood: 'excited',
+                text: describeListAdds(missing, result),
+                mood: result.added + result.already_on_list > 0 ? 'excited' : 'sad',
+            });
+        } catch (err) {
+            pushDoraMessage({
+                text: `I couldn't update the list. ${describeApiError(err)}`,
+                mood: 'sad',
             });
         } finally {
             thinking.value = false;
@@ -1235,15 +1363,8 @@
 
     // FU-429 — add-to-list by typed text, Basic mode's one action verb.
     // Parses the item name(s) (pure, in doraIntents), resolves each against
-    // the pantry, and adds the unambiguous matches via the same composable
-    // the contextual "Add to list" chip uses — so notifications stay
-    // consistent. Ambiguous / not-found terms are surfaced, never guessed.
-    function oxfordJoin(names: string[]): string {
-        if (names.length <= 1) return names[0] ?? '';
-        if (names.length === 2) return `${names[0]} and ${names[1]}`;
-        return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
-    }
-
+    // the pantry, and adds the unambiguous matches. Ambiguous / not-found
+    // terms are surfaced, never guessed.
     async function onAddToListByText(text: string) {
         thinking.value = true;
         await scrollToBottom();
@@ -1263,7 +1384,7 @@
             const primary = shoppingListStore.quickAddTargetListId;
             if (!primary) {
                 pushDoraMessage({
-                    text: "I add to your open shopping list, and that only works when you have exactly one.",
+                    text: NO_TARGET_LIST,
                     mood: 'sad',
                     navigateTo: { path: '/shopping-lists', label: 'Open shopping lists' },
                 });
@@ -1283,12 +1404,12 @@
                 else if (hits.length > 1) ambiguous.push(q);
                 else notFound.push(q);
             }
-            if (matched.length > 0) {
-                await addItems(primary, matched.map((m) => ({ stock_item_id: m.id })));
-            }
             const parts: string[] = [];
+            let landed = false;
             if (matched.length) {
-                parts.push(`Added ${oxfordJoin(matched.map((m) => m.name))} to your list. 🛒`);
+                const result = await addToListAsync(primary, matched);
+                landed = result.added + result.already_on_list > 0;
+                parts.push(describeListAdds(matched, result));
             }
             if (ambiguous.length) {
                 parts.push(
@@ -1303,8 +1424,8 @@
             }
             pushDoraMessage({
                 text: parts.join('\n\n'),
-                mood: matched.length ? 'excited' : (ambiguous.length ? 'searching' : 'sad'),
-                ...(matched.length
+                mood: landed ? 'excited' : (ambiguous.length ? 'searching' : 'sad'),
+                ...(landed
                     ? { navigateTo: { path: '/shopping-lists', label: 'Open shopping lists' } }
                     : {}),
             });
@@ -1338,8 +1459,10 @@
         const trimmed = text.trim();
         if (!trimmed) return;
         emit('prompt-submitted');
+        const asked = messages.value[messages.value.length - 1];
         messages.value.push({ from: 'user', text: trimmed });
         await scrollToBottom();
+        if (await answeredByTyping(asked, trimmed)) return;
         const preempt = detectIntent(trimmed);
         if (preempt === 'compliment' || preempt === 'insult' || preempt === 'report_issue') {
             await dispatch(preempt, trimmed);
@@ -1350,20 +1473,7 @@
         try {
             const reply = await assistantApi.askAsync(trimmed, route.path);
             if (reply.available && !reply.defer_to_local && reply.answer) {
-                const mood = (reply.mood as DoraMood) ?? 'happy';
-                const message: Message = {
-                    from: 'dora',
-                    text: reply.answer,
-                    displayText: '',
-                    mood,
-                    ...(reply.navigate_to ? { navigateTo: reply.navigate_to } : {}),
-                    ...(reply.pending_action
-                        ? { action: reply.pending_action, selections: {} }
-                        : {}),
-                };
-                messages.value.push(message);
-                emit('mood', mood);
-                typewriter.start(messages.value[messages.value.length - 1]!);
+                pushAssistantReply(reply);
                 await scrollToBottom();
                 return;
             }

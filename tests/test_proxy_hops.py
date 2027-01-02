@@ -1,8 +1,15 @@
-"""The container's nginx hop (loopback) is trusted on top of DORA_TRUSTED_PROXY_HOPS."""
+"""Only the container counts its own nginx hop (loopback) on top of
+DORA_TRUSTED_PROXY_HOPS."""
+import pytest
 from werkzeug.test import Client
 from werkzeug.wrappers import Request, Response
 
 from dora_api.infrastructure.proxy_hops import TrustedProxyHops
+
+
+@pytest.fixture(autouse=True)
+def _in_the_container(monkeypatch):
+    monkeypatch.setenv("DORA_CONTAINER_NGINX", "true")
 
 
 def _client(hops: int) -> Client:
@@ -38,3 +45,10 @@ def test__behind_one_outer_proxy_the_client_and_scheme_come_through_nginx():
 
 def test__behind_one_outer_proxy_a_direct_request_trusts_one_hop():
     assert _get(_client(1), "172.18.0.1", **{"X-Forwarded-For": "198.51.100.7"}) == "198.51.100.7|http"
+
+
+def test__outside_the_container_a_proxy_on_the_same_machine_is_just_the_configured_hop(monkeypatch):
+    monkeypatch.delenv("DORA_CONTAINER_NGINX")
+    forged = {"X-Forwarded-For": "6.6.6.6, 198.51.100.7"}
+    assert _get(_client(1), "127.0.0.1", **forged) == "198.51.100.7|http"
+    assert _get(_client(0), "127.0.0.1", **forged) == "127.0.0.1|http"

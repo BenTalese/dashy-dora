@@ -58,7 +58,6 @@ from dora_api.infrastructure.auth_helpers import rate_limit, rate_limit_remainin
 from dora_api.infrastructure.configuration_manager import DORA_CONFIG
 from dora_api.infrastructure.session_user import (SESSION_PWD_V_KEY, SESSION_USER_ID_KEY,
                                                   current_user_id)
-from dora_api.persistence.field import EntityField
 from dora_api.persistence.seed_showcase import seed_showcase_data
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 

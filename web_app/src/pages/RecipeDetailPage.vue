@@ -23,7 +23,7 @@
             <div v-if="loadError.detail" class="q-mt-xs text-caption">{{ loadError.detail }}</div>
             <div class="q-mt-md row justify-center q-gutter-sm">
                 <BaseButton variant="primary" :icon="ICONS.arrow_back" label="Back to cookbook" to="/cookbook" />
-                <BaseButton v-if="loadError.retry" variant="secondary" label="Retry" @click="loadRecipe" />
+                <BaseButton v-if="loadError.retry" variant="secondary" label="Retry" @click="loadRecipe()" />
             </div>
         </div>
 
@@ -296,7 +296,7 @@
              to survive until it stops being true; the bar below is a transient
              outcome. One element doing both is how the old autosave indicator
              ended up being the only feedback channel for either. -->
-        <div v-if="dirty && saveState !== 'saving'" class="rn__dirty" role="status">
+        <div v-if="dirty && saveState === 'idle'" class="rn__dirty" role="status">
             <q-icon :name="ICONS.edit" size="14px" />
             <span>Unsaved changes</span>
         </div>
@@ -306,6 +306,10 @@
             <q-icon v-else-if="saveState === 'saved'" :name="ICONS.check" />
             <q-icon v-else :name="ICONS.error" />
             <span>{{ saveMessage }}</span>
+            <template v-if="saveState === 'conflict'">
+                <BaseButton variant="secondary" label="Load the latest" @click="onLoadLatest" />
+                <BaseButton variant="primary" label="Save mine over it" @click="saveOverTheirs" />
+            </template>
         </div>
 
         <!-- With an explicit save there is a real answer to "you have unsaved
@@ -409,7 +413,6 @@
     import { needsCookGuard } from 'src/helpers/cookModeGuard';
     import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
     import { useRecipeExport } from 'src/composables/useRecipeExport';
-    import { hydrateRecipeForm } from 'src/composables/useRecipeEditor';
     import { provideRecipeDetail } from 'src/composables/useRecipeDetail';
 
     import { useRecipeStore } from 'src/stores/recipeStore';
@@ -439,35 +442,34 @@
     const {
         compact, recipeId, recipe, form, loading, loadError, loadRecipe,
         newVersionLoading, onNewVersion,
-        imageDirty, stepImagesDirty, stepErrorsShown,
+        stepImagesDirty, stepErrorsShown,
         saveState, saveMessage, dirty, canSave, onSave, markDirty,
-        methodEditing, closeEditRegions, toggleEditRegion,
+        saveOverTheirs, clearEdits, discardEdits, loadLatest, refreshPantryFacts,
+        methodEditing, toggleEditRegion,
         selectedStepId, selectedIngredientId, clearHighlight, onSelectStep,
         ingredientLabel, substitutableNames,
     } = provideRecipeDetail();
 
     const onToggleMethodEdit = () => toggleEditRegion(methodEditing);
 
-    /** Discard: re-hydrate from the last loaded recipe. No refetch — the point
-     *  is to undo local edits, and `recipe.value` is what they departed from. */
     async function onDiscard() {
-        const src = recipe.value;
-        if (!src) return;
         const ok = await confirm({
             title: 'Discard changes',
             message: 'Throw away every change you’ve made since the last save?',
             okLabel: 'Discard',
             destructive: true,
         });
-        if (ok) {
-            hydrateRecipeForm(form, src);
-            imageDirty.value = false;
-            stepImagesDirty.value = false;
-            stepErrorsShown.value = false;
-            dirty.value = false;
-            closeEditRegions();
-            saveState.value = 'idle';
-        }
+        if (ok) discardEdits();
+    }
+
+    async function onLoadLatest() {
+        const ok = await confirm({
+            title: 'Load the latest',
+            message: 'Your unsaved changes will be lost.',
+            okLabel: 'Load the latest',
+            destructive: true,
+        });
+        if (ok) await loadLatest();
     }
 
     // ── Method ──────────────────────────────────────────────────────────
@@ -529,7 +531,7 @@
         if (!recipe.value) return;
         try {
             await recipeStore.toggleFavouriteAsync(recipe.value);
-            await loadRecipe();
+            await refreshPantryFacts();
         } catch (err) {
             if (!isAlreadyNotified(err)) {
                 $q.notify({ type: 'negative', message: "Couldn't update favourite.", caption: toastCaption(err) });
@@ -556,7 +558,7 @@
      *  recipe, so starting without committing would cook the old version. */
     async function onSaveAndCook() {
         await onSave();
-        if (saveState.value === 'error') return;
+        if (dirty.value) return;
         goToCookMode();
     }
 
@@ -644,10 +646,8 @@
     // `/cookbook` empties the id on the way out — nothing to load.
     watch(recipeId, (id) => {
         if (!id) return;
-        dirty.value = false;
-        closeEditRegions();
+        clearEdits();
         clearHighlight();
-        saveState.value = 'idle';
         void loadRecipe();
     });
 </script>
@@ -732,6 +732,12 @@
         box-shadow: var(--elevation-3);
         font-size: var(--font-size-sm);
         color: var(--text-secondary);
+    }
+    .rn__savebar--conflict {
+        flex-wrap: wrap; justify-content: center;
+        width: max-content; max-width: calc(100vw - 2 * var(--space-4));
+        border-color: var(--semantic-warning);
+        border-radius: var(--radius-lg);
     }
     .rn__savebar--error { border-color: var(--semantic-negative); color: var(--semantic-negative); }
 

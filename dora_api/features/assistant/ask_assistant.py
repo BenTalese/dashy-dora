@@ -156,7 +156,9 @@ _SYSTEM_PROMPT = (
     "/ 'comfort food' → recipe_for_occasion. Mutating tools ALWAYS produce "
     "a confirm card the user has to click; you never actually change "
     "anything on your own.\n\n"
-    "When you call a data tool, base your reply only on the rows returned; "
+    "When you call a data tool, base your reply only on the rows returned. "
+    "For a count, use `total_rows` or the count in the row, never the number "
+    "of rows you can see; "
     "if the result is empty, say so plainly with a touch of personality "
     "(e.g. 'nothing's low, pantry's flexing right now') rather than "
     "apologising. Keep replies to 1-4 short sentences, plain text, no "
@@ -302,7 +304,7 @@ class AskAssistantHandler:
                     # FU-515 B.1 — sanitise the serialised rows (untrusted
                     # data; see the SECURITY block in the system prompt).
                     messages.append(_tool_result_message(
-                        call, name, _sanitize_tool_output(json.dumps(rows, default=str)),
+                        call, name, _sanitize_tool_output(json.dumps(tools.rows_for_model(rows), default=str)),
                     ))
                 else:
                     messages.append(_tool_result_message(
@@ -333,23 +335,7 @@ class AskAssistantHandler:
                 pending_action=plan,
             )
         if confirm_actions.is_confirm_action(tool_name):
-            plan = confirm_actions.propose(tool_name, args) or {}
-            status = plan.get("status")
-            # Pick a mood that matches what just happened. The bubble's mood
-            # animation already handles the rest.
-            mood = (
-                "confident" if status == "ready"
-                else "searching" if status == "ambiguous"
-                else "confused"
-            )
-            return AssistantReplyDto(
-                available=True,
-                defer_to_local=False,
-                answer=plan.get("summary") or "I'm not sure what to do with that.",
-                mood=mood,
-                tool=tool_name,
-                pending_action=plan,
-            )
+            return _confirm_action_reply(tool_name, args)
         # Unknown action tool — shouldn't happen because is_action_tool gated
         # us, but fail soft rather than crash.
         return AssistantReplyDto(
@@ -359,6 +345,26 @@ class AskAssistantHandler:
             mood="confused",
             tool=tool_name,
         )
+
+
+def _confirm_action_reply(tool_name: str, args: dict) -> AssistantReplyDto:
+    plan = confirm_actions.propose(tool_name, args) or {}
+    status = plan.get("status")
+    # Pick a mood that matches what just happened. The bubble's mood
+    # animation already handles the rest.
+    mood = (
+        "confident" if status == "ready"
+        else "searching" if status == "ambiguous"
+        else "confused"
+    )
+    return AssistantReplyDto(
+        available=True,
+        defer_to_local=False,
+        answer=plan.get("summary") or "I'm not sure what to do with that.",
+        mood=mood,
+        tool=tool_name,
+        pending_action=plan or None,
+    )
 
 
 def _tool_result_message(call: dict, name: str, content: str) -> dict:
@@ -414,8 +420,8 @@ def _describe_add_plan(plan: dict) -> str:
         return "I couldn't tell what you'd like to add. Try \"add 2 apples and some milk\"."
     if plan.get("no_primary"):
         return (
-            "You don't have a primary shopping list set yet, so I don't know "
-            "where to add these. Set one on the Shopping Lists page and try again."
+            "I add to your open shopping list, and that only works when you "
+            "have exactly one."
         )
 
     list_name = (plan.get("shopping_list") or {}).get("name", "your list")
@@ -499,16 +505,10 @@ class CommitAddRequest(BaseModel):
 
 
 def _describe_commit(result: dict, list_name: str) -> str:
-    bits: list[str] = []
-    if result["added"]:
-        bits.append(f"added {result['added']} item{'s' if result['added'] != 1 else ''}")
-    if result["already"]:
-        bits.append(f"{result['already']} already on the list")
-    if result["missing"]:
-        bits.append(f"{result['missing']} couldn't be added")
-    if not bits:
-        return "Nothing to add."
-    return f"Done. {', '.join(bits)} on {list_name}."
+    missing = result["missing"]
+    return shopping_actions.describe_adds(
+        result["added"], result["already"], f"{missing} of them" if missing else None, list_name,
+    )
 
 
 @ASSISTANT_ROUTER.route("/act", methods=["POST"])
@@ -543,6 +543,29 @@ def commit_action():
     })
 
 
+# ───── Answer "Which one?" ────────────────────────────────────────────────
+
+class ProposeActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: str = Field(min_length=1)
+    # The question's own `args`, plus the picked id under its `choice_key`.
+    args: dict
+
+
+@ASSISTANT_ROUTER.route("/propose", methods=["POST"])
+@has_request_body(ProposeActionRequest)
+def propose_action():
+    """Plan the action again with the user's pick filled in. Writes nothing:
+    the reply is the next question or the Confirm card."""
+    _Subject = _rate_limit_subject()
+    if not rate_limit(_RATE_SCOPE_CONFIRM, _CONFIRM_PER_MINUTE, subject=_Subject):
+        return too_many_requests(
+            rate_limit_remaining_seconds(_RATE_SCOPE_CONFIRM, _CONFIRM_PER_MINUTE, subject=_Subject),
+        )
+    _Request: ProposeActionRequest = get_request_body()
+    return ok(asdict(_confirm_action_reply(_Request.type, _Request.args)))
+
+
 # ───── Confirm a confirm-style action ────────────────────────────────────
 # One endpoint covers every Tier-2 confirm action (update_stock_level,
 # mark_opened, push_expiry, tick_shopping_line). Dispatcher lives in
@@ -574,7 +597,7 @@ def confirm_action():
         # is the client's problem, not a server fault — answer in the usual
         # shape rather than 500.
         _LOGGER.info("Assistant confirm payload rejected for %s: %s", _Request.type, exc)
-        return ok({"ok": False, "answer": "That action couldn't be applied — it may be out of date. Try asking again."})
+        return ok({"ok": False, "answer": "That action couldn't be applied. It may be out of date, so try asking again."})
     if result is None:
         return ok({"ok": False, "answer": f"I don't know how to commit '{_Request.type}'."})
     return ok({"ok": bool(result.get("ok")), "answer": result.get("message", "Done.")})

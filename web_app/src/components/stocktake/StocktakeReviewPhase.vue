@@ -38,6 +38,7 @@
                 v-for="item in items"
                 :key="item.stock_item_id"
                 clickable
+                role="listitem"
                 @click="toggle(item.stock_item_id)"
             >
                 <q-item-section side top>
@@ -119,13 +120,13 @@
 
     const emit = defineEmits<{
         /**
-         * `checked` get a bulk check written for them; `unchecked` flow into the
+         * `checked` get the level they agree with written; `unchecked` flow into the
          * walk phase. The page owns both actions — it holds the API service and
          * the walk queue, and keeping the calls in one place is what stops this
          * component growing a second opinion about what a check means.
          */
         (e: 'confirm', payload: {
-            checked: string[];
+            checked: StocktakeSessionItem[];
             unchecked: StocktakeSessionItem[];
         }): void;
     }>();
@@ -180,9 +181,9 @@
         return band ? bandWord(band) : (item.stock_level_name ?? '');
     }
 
-    /** True when the recorded level falls in the same band Dora believes. */
+    /** True when agreeing leaves the recorded level as it is. */
     function agrees(item: StocktakeSessionItem): boolean {
-        return bandForSequence(levelSequence(item.stock_level_id)) === item.belief_band;
+        return item.agreed_level_id === item.stock_level_id;
     }
 
     const confirmLabel = computed(() => {
@@ -193,7 +194,7 @@
 
     function confirm(): void {
         emit('confirm', {
-            checked: [...ticked.value],
+            checked: props.items.filter((i) => ticked.value.has(i.stock_item_id)),
             unchecked: props.items.filter((i) => !ticked.value.has(i.stock_item_id)),
         });
     }

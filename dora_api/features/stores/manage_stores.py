@@ -129,7 +129,7 @@ def get_stores():
 # ───── Create ────────────────────────────────────────────────────────────
 
 class CreateStoreRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=255)
     # optional logo on create. Data-URL convention identical to
     # stock-item / product / recipe images; can be replaced via PATCH.
@@ -151,7 +151,7 @@ class CreateStoreHandler:
             return CreateStoreResponse(duplicate=True)
         image = req.image.encode("utf-8") if req.image else None
         store = Store(
-            name=req.name.strip(),
+            name=req.name,
             image=image,
             brand_colour=dominant_colour(image),
         )
@@ -181,7 +181,7 @@ def create_store():
 # ───── Update (rename / replace image) ───────────────────────────────────
 
 class UpdateStoreRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str | None = Field(default=None, min_length=1, max_length=255)
     # Same data-URL convention. Send `null` to clear an existing image
     # (`clear_image=True` is the explicit clear flag — `image=None`
@@ -208,7 +208,7 @@ class UpdateStoreHandler:
             return UpdateStoreResponse(not_found=True)
         set_fields = req.model_fields_set
         if "name" in set_fields and req.name is not None:
-            target = req.name.strip()
+            target = req.name
             clash = find_store_by_name(self.repository, target)
             # str(...) both sides — raw str path param vs UUID id (FU-528
             # family): a bare `!=` made renaming a store to its own name 422.

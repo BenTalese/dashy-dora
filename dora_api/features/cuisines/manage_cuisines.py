@@ -69,7 +69,7 @@ def create_cuisine():
 @has_request_body(VocabularyNameRequest)
 def update_cuisine(cuisine_id: UUID):
     _Request: VocabularyNameRequest = get_request_body()
-    _Response = _handler().rename(cuisine_id, _Request.name)
+    _Response = _handler().update(cuisine_id, _Request.name)
     if _Response.not_found:
         return not_found("Cuisine", cuisine_id)
     if _Response.duplicate:

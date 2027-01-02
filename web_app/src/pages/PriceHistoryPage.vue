@@ -52,6 +52,7 @@
                             v-for="p in filteredCandidates"
                             :key="p.product_id"
                             clickable
+                            role="listitem"
                             :active="selectedIds.includes(p.product_id)"
                             active-class="active-product-row"
                             @click="toggleSelect(p.product_id)"
@@ -304,7 +305,7 @@
     import { useProductStore } from 'src/stores/productStore';
     import { useMoneyEnabled } from 'src/composables/useMoneyEnabled';
     import { storeToRefs } from 'pinia';
-    import { isAlreadyNotified } from 'src/services/errorHandling/apiErrorHandler';
+    import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
 
     const $q = useQuasar();
     const route = useRoute();
@@ -411,7 +412,7 @@
                 $q.notify({
                     type: 'negative', 
                     message: "Couldn't load price history.",
-                    caption: err instanceof Error ? err.message : String(err),
+                    caption: toastCaption(err),
                 });
             }
         }
@@ -437,7 +438,7 @@
                 $q.notify({
                     type: 'negative', 
                     message: "Couldn't remove the alert.",
-                    caption: err instanceof Error ? err.message : String(err),
+                    caption: toastCaption(err),
                 });
             }
         }
@@ -455,7 +456,7 @@
                 $q.notify({
                     type: 'negative',
                     message: "Couldn't load your products.",
-                    caption: err instanceof Error ? err.message : String(err),
+                    caption: toastCaption(err),
                 });
             }
         }

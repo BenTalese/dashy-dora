@@ -2,8 +2,9 @@
 // from `cookScale.ts`; this file only rounds into amounts a kitchen can use:
 //
 // - Counted things ("2 eggs", "3 cloves") go to whole numbers, floored at 1,
-//   when scaling by headcount. Scaling by an ingredient is about keeping the
-//   ratio, so there they keep their part: 3 eggs at 5/6 is 2½, not 3.
+//   when scaling by headcount. One the recipe already splits keeps its part:
+//   ½ onion at half servings is ¼. Scaling by an ingredient is about keeping
+//   the ratio, so there they all keep their part: 3 eggs at 5/6 is 2½, not 3.
 // - g and ml: whole numbers from 10 up once scaled ("208g", not "208⅓g").
 // - kg and L: two decimals, since a tenth of a kilo is 100 g.
 // - Everything else snaps to ½, ¼/¾, ⅓/⅔ when close, else one decimal.
@@ -100,7 +101,7 @@ export function scaleQuantity(
     if (isCountableUnit(unit)) {
         // Unscaled, the recipe's own "½ onion" stands as written (QA2-35).
         if (factor === 1) return quantity;
-        return wholeCounts ? Math.max(1, Math.round(scaled)) : formatPartCount(scaled);
+        return wholeCounts && Number.isInteger(quantity) ? Math.max(1, Math.round(scaled)) : formatPartCount(scaled);
     }
 
     const canonical = UNIT_TABLE[(unit ?? '').trim().toLowerCase()]?.canonical;

@@ -4,7 +4,6 @@ export went with the owner's removal of the button (FU-933).
 
   GET /api/recipes/<id>/print-view
 """
-import base64
 from dataclasses import dataclass, field
 from uuid import UUID
 

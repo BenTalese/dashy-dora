@@ -1,3 +1,4 @@
+import { createLatestLoad } from 'src/helpers/latestLoad';
 import { readonly, ref, type Ref } from 'vue';
 
 /**
@@ -14,30 +15,14 @@ export function createOverlayCache<R, T>(options: {
     enabled?: (result: R) => boolean;
 }) {
     const result = ref<R | null>(null) as Ref<R | null>;
-    const loaded = ref(false);
-    const loading = ref(false);
-
-    // Bumped by `clear()`. A load started before sign-out can resolve after
-    // it; the generation check drops that response instead of writing the
-    // previous user's overlay back with `loaded = true`.
-    let generation = 0;
+    const load = createLatestLoad(options.fetch, (fetched) => { result.value = fetched; });
 
     async function loadAsync(force = false): Promise<void> {
-        if (loading.value) return;
-        if (loaded.value && !force) return;
-        const gen = generation;
-        loading.value = true;
         try {
-            const fetched = await options.fetch();
-            if (gen !== generation) return;
-            result.value = fetched;
-            loaded.value = true;
+            await (force ? load.refreshAsync() : load.ensureLoadedAsync());
         } catch {
-            if (gen !== generation) return;
             result.value = null;
-        } finally {
-            // `clear()` already reset `loading`; a newer load may own it now.
-            if (gen === generation) loading.value = false;
+            load.invalidate();
         }
     }
 
@@ -51,21 +36,20 @@ export function createOverlayCache<R, T>(options: {
         return options.entries(result.value)?.[stockItemId] ?? null;
     }
 
-    /** The next `loadAsync` refetches. */
-    function invalidate(): void {
-        loaded.value = false;
-    }
-
     /** Drop the loaded result too — on sign-out it belongs to someone else. */
     function clear(): void {
-        generation++;
+        load.reset();
         result.value = null;
-        loaded.value = false;
-        loading.value = false;
     }
 
     return {
-        result: readonly(result), loaded: readonly(loaded),
-        isEnabled, loadAsync, entryFor, invalidate, clear,
+        result: readonly(result),
+        loaded: load.loaded,
+        isEnabled,
+        loadAsync,
+        entryFor,
+        /** The next `loadAsync` refetches, as does a load already running. */
+        invalidate: load.invalidate,
+        clear,
     };
 }

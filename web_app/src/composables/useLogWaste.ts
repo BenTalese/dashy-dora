@@ -29,69 +29,74 @@ export function useLogWaste(onChanged?: () => void | Promise<void>) {
     const wasteApi = new WasteApiService();
     const stockItemStore = useStockItemStore();
 
+    function notifyFailure(message: string, err: unknown): void {
+        if (isAlreadyNotified(err)) return;
+        $q.notify({ type: 'negative', message, caption: toastCaption(err) });
+    }
+
+    /** Resolves false when the expiry couldn't be changed. The log or the undo
+     *  it follows has already been saved, so it must not read as failed: a
+     *  retry would record the waste twice. */
+    async function setExpiryAsync(stockItemId: string, expiry: string | null): Promise<boolean> {
+        try {
+            await stockItemStore.updateStockItemAsync({ stock_item_id: stockItemId, expiry_date: expiry });
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    async function notifyChangedAsync(): Promise<void> {
+        try {
+            await onChanged?.();
+        } catch (err) {
+            console.warn('refresh after a waste log failed', err);
+        }
+    }
+
+    async function undoAsync(eventId: string, target: LogWasteTarget): Promise<void> {
+        try {
+            await wasteApi.deleteEventAsync(eventId);
+        } catch (err) {
+            notifyFailure('Could not undo.', err);
+            return;
+        }
+        const restored = !target.originalExpiry
+            || await setExpiryAsync(target.stockItemId, target.originalExpiry);
+        await notifyChangedAsync();
+        $q.notify(restored
+            ? { type: 'positive', message: 'Undone.' }
+            : { type: 'warning', message: "Undone, but the expiry date couldn't be put back." });
+    }
+
     async function logWasteAsync(target: LogWasteTarget, reason: WasteReason): Promise<void> {
         const { stockItemId, itemName, originalExpiry } = target;
+        let eventId: string;
         try {
-            const { event_id } = await wasteApi.logEventAsync({
-                stock_item_id: stockItemId,
-                reason,
-            });
-            if (originalExpiry) {
-                await stockItemStore.updateStockItemAsync({
-                    stock_item_id: stockItemId,
-                    expiry_date: null,
-                });
-            }
-            await onChanged?.();
-            $q.notify({
-                type: 'info',
-                message: `Logged "${itemName}" as wasted.`,
-                timeout: 5000,
-                actions: [
-                    {
-                        // No `color` — an info toast is a light elevated
-                        // surface now, so a white Undo would be invisible on
-                        // it. Quasar's default for notification actions is
-                        // `var(--q-primary)`, which follows the theme.
-                        label: 'Undo',
-                        handler: () => {
-                            void (async () => {
-                                try {
-                                    await wasteApi.deleteEventAsync(event_id);
-                                    if (originalExpiry) {
-                                        await stockItemStore.updateStockItemAsync({
-                                            stock_item_id: stockItemId,
-                                            expiry_date: originalExpiry,
-                                        });
-                                    }
-                                    await onChanged?.();
-                                    $q.notify({
-                                        type: 'positive',
-                                        message: 'Undone.',
-                                    });
-                                } catch (err) {
-                                    if (!isAlreadyNotified(err)) {
-                                        $q.notify({
-                                            type: 'negative',
-                                            message: 'Could not undo.',
-                                            caption: toastCaption(err),
-                                        });
-                                    }
-                                }
-                            })();
-                        },
-                    },
-                ],
-            });
+            eventId = (await wasteApi.logEventAsync({ stock_item_id: stockItemId, reason })).event_id;
         } catch (err) {
-            if (!isAlreadyNotified(err)) {
-                $q.notify({
-                    type: 'negative',
-                    message: 'Could not log as wasted.',
-                    caption: toastCaption(err),
-                });
-            }
+            notifyFailure('Could not log as wasted.', err);
+            return;
         }
+        const cleared = !originalExpiry || await setExpiryAsync(stockItemId, null);
+        await notifyChangedAsync();
+        $q.notify({
+            type: cleared ? 'info' : 'warning',
+            message: cleared
+                ? `Logged "${itemName}" as wasted.`
+                : `Logged "${itemName}" as wasted, but its expiry date couldn't be cleared.`,
+            timeout: 5000,
+            actions: [
+                {
+                    // No `color`: an info toast is a light elevated
+                    // surface now, so a white Undo would be invisible on
+                    // it. Quasar's default for notification actions is
+                    // `var(--q-primary)`, which follows the theme.
+                    label: 'Undo',
+                    handler: () => { void undoAsync(eventId, target); },
+                },
+            ],
+        });
     }
 
     return { logWasteAsync };

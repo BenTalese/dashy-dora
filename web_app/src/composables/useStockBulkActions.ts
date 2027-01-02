@@ -153,7 +153,7 @@ export function useStockBulkActions(deps: StockBulkActionsDeps) {
             );
             // The bulk endpoint writes server-side, so the store's rows are
             // stale until refetched — one refresh for the batch.
-            await stockItemStore.getStockItemsAsync();
+            await stockItemStore.refreshAfterWriteAsync();
             ids.forEach((id) => stockItemStore.invalidateLevelOverlays(id));
             // Bypasses `stockItemStore`'s own mutations, so the recipe list's
             // stock-derived facts (cookable, missing counts) have to be marked
@@ -220,7 +220,7 @@ export function useStockBulkActions(deps: StockBulkActionsDeps) {
             }));
             // The expiry clears happened server-side, so the store's copies
             // are stale — one refresh for the whole batch.
-            await stockItemStore.getStockItemsAsync();
+            await stockItemStore.refreshAfterWriteAsync();
         } catch (err) {
             if (!isAlreadyNotified(err)) {
                 $q.notify({
@@ -264,7 +264,7 @@ export function useStockBulkActions(deps: StockBulkActionsDeps) {
                                     restore_expiry_date: s.original_expiry,
                                 })),
                             });
-                            await stockItemStore.getStockItemsAsync();
+                            await stockItemStore.refreshAfterWriteAsync();
                             $q.notify({
                                 type: 'positive',
                                 message: 'Undone.',
@@ -396,7 +396,7 @@ export function useStockBulkActions(deps: StockBulkActionsDeps) {
         bulkBusy.value = true;
         try {
             await stockItemApi.bulkMoveAsync([...bulkSelection.value], locationId);
-            await stockItemStore.getStockItemsAsync();
+            await stockItemStore.refreshAfterWriteAsync();
             $q.notify({
                 type: 'positive',
                 message: 'Items moved.',

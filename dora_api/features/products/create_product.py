@@ -1,10 +1,12 @@
 import logging
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from dora_api.domain import units
 from dora_api.domain.entities.store import Store
 from dora_api.domain.entities.product import Product
 from dora_api.domain.entities.product_offer import ProductOffer
@@ -81,6 +83,17 @@ class CreateProductResponse:
     store_not_found: bool = False
 
 
+def _is_same_size(product: Product, request: CreateProductRequest) -> bool:
+    """Compared as an amount, so "1 L" and "1000 ml" are the same size."""
+    if product.size_value is None or not product.size_unit:
+        return False
+    if units.normalise_unit(product.size_unit) == units.normalise_unit(request.size_unit):
+        amount = float(product.size_value)
+    else:
+        amount = units.convert(float(product.size_value), product.size_unit, request.size_unit)
+    return amount is not None and math.isclose(amount, request.size_value, rel_tol=1e-6)
+
+
 class CreateProductHandler:
     def __init__(self, repository: Repository) -> None:
         self.repository = repository
@@ -99,14 +112,18 @@ class CreateProductHandler:
         if _Store is None:
             return CreateProductResponse(store_not_found=True)
 
-        _ExistingProduct: Product | None = (
+        # Another size is another product: "1 L" must not take the 2 L price.
+        _SameNamed: list[Product] = (
             self.repository
             .get(Product)
             .include(Product.Fields.STORE)
             .include(Product.Fields.CURRENT_OFFER)
-            .one(_ProductStockcode.eq(request.merchant_stockcode)
+            .all(_ProductStockcode.eq(request.merchant_stockcode)
                  & _StoreName.eq(_Store.name)
                  & _ProductName.eq(request.name))
+        )
+        _ExistingProduct: Product | None = next(
+            (p for p in _SameNamed if _is_same_size(p, request)), None,
         )
 
         observed_at = datetime.now(UTC)

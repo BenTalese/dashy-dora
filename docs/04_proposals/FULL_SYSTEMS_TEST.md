@@ -1297,7 +1297,7 @@ Persona: **Dense user**, desktop then phone.
 | # | Step | Expect |
 |---|---|---|
 | G1 | `git clone … && cp .env.example .env` and set `DORA_SECRET_KEY`, `DORA_CORS_ORIGINS`, `ADMIN_BOOTSTRAP_EMAIL`, `DORA_SECRET_ENCRYPTION_KEY` | Boots. Leave one of the three required vars blank → container exits non-zero with the "Refusing to start … Missing:" banner on stderr. |
-| G2 | `docker compose up --build` | Image builds (Node 22, Piper, default voice); `startup.sh` picks gunicorn (production); `[startup] dora_api pid=…`; nginx foreground; `docker ps` healthy via `/healthz`. **Today the SPA is built in SPA mode (no `sw.js`) — 19-R1.** |
+| G2 | `docker compose up --build` | Image builds (Node 22, Piper, default voice); `startup.sh` picks gunicorn (production); `[startup] dora_api pid=…`; nginx foreground; `docker ps` healthy via `/api/health`. **Today the SPA is built in SPA mode (no `sw.js`) — 19-R1.** |
 | G3 | Browse from another machine to `http://<host>:5174` | SPA loads, talks to `http://<host>:5170/api` (hostname fallback). **If `web_app/.env` existed at build time it talks to `localhost:5170` instead — 19-R2.** |
 | G4 | First boot | Default compose → stderr WARNING "DORA_ENV=production and DORA_SECURE_COOKIES=false" (every boot, by default — 19-D1); `upgrade()` applies 156 migrations; `alembic_version` = `f2a6c8e1b4d7`; `/api/health` → `schema_version == schema_version_db`, `profile: production`, features block. |
 | G5 | `docker compose exec dashy_dora python scripts/mint_ingestion_key.py --label companion` | Prints the raw key only on stdout; a second run revokes the first and mints one. `set_product_search_url.py http://host:5175` sets the nav link. |

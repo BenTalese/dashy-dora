@@ -18,18 +18,12 @@ The adapter flattens text + ``functionCall`` parts into the OpenAI-shape
 ``{role, content, tool_calls?}`` ``ask_assistant`` already consumes.
 """
 import json
-import logging
-from urllib.error import URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
 
 from dora_api.infrastructure.llm.llm_client import (LlmClient, LlmUnavailable,
-                                                 is_provider_down,
-                                                 remember_availability,
-                                                 remembered_availability)
+                                                 fetch_json, first_dict, probe)
 
 
-_LOGGER = logging.getLogger(__name__)
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com"
 # Curated tool-capable Gemini models. Picker hint; users can also
 # type a model id manually in Settings.
@@ -62,30 +56,21 @@ class GeminiClient(LlmClient):
     def is_available(self) -> bool:
         if not self._enabled or not self._api_key:
             return False
-        remembered = remembered_availability(self._availability_key)
-        if remembered is not None:
-            return remembered
-        available = False
-        try:
-            # /v1beta/models is the cheapest auth-gated probe.
-            url = f"{self._base_url}/v1beta/models?key={quote(self._api_key)}"
-            with urlopen(Request(url, method="GET"), timeout=3) as resp:
-                available = resp.status == 200
-        except (URLError, OSError, ValueError) as exc:
-            _LOGGER.debug("Gemini not reachable: %s", exc)
-        remember_availability(self._availability_key, available)
-        return available
+        # /v1beta/models is the cheapest auth-gated probe.
+        return probe("Gemini", self._models_url(), self._availability_key)
+
+    def _models_url(self) -> str:
+        return f"{self._base_url}/v1beta/models?key={quote(self._api_key)}"
 
     def list_models(self) -> list[str]:
         try:
-            url = f"{self._base_url}/v1beta/models?key={quote(self._api_key)}"
-            with urlopen(Request(url, method="GET"), timeout=self._timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except (URLError, OSError, ValueError):
+            models = fetch_json("Gemini", self._models_url(), timeout=self._timeout).get("models")
+        except LlmUnavailable:
             # Gemini lists 30+ models including embedding-only entries;
             # if the live call fails, fall back to the curated snapshot.
             return list(_DEFAULT_MODELS)
-        models = data.get("models") or []
+        if not isinstance(models, list):
+            return list(_DEFAULT_MODELS)
         names = sorted({
             m["name"].replace("models/", "")
             for m in models
@@ -112,26 +97,14 @@ class GeminiClient(LlmClient):
         if gemini_tools:
             payload["tools"] = gemini_tools
 
-        try:
-            body = json.dumps(payload).encode("utf-8")
-            url = (
-                f"{self._base_url}/v1beta/models/"
-                f"{quote(self._model)}:generateContent?key={quote(self._api_key)}"
-            )
-            req = Request(
-                url,
-                data=body,
-                method="POST",
-                headers={"Content-Type": "application/json"},
-            )
-            with urlopen(req, timeout=self._timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except (URLError, OSError, ValueError) as exc:
-            if is_provider_down(exc):
-                remember_availability(self._availability_key, False)
-            raise LlmUnavailable(f"Gemini request failed: {exc}") from exc
-
-        return _to_openai_shape(data)
+        url = (
+            f"{self._base_url}/v1beta/models/"
+            f"{quote(self._model)}:generateContent?key={quote(self._api_key)}"
+        )
+        return _to_openai_shape(fetch_json(
+            "Gemini", url, timeout=self._timeout,
+            availability_key=self._availability_key, payload=payload,
+        ))
 
 
 def _split_system_and_convert(messages: list[dict]) -> tuple[str, list[dict]]:
@@ -214,10 +187,13 @@ def _convert_tools(tools: list[dict]) -> list[dict]:
 def _to_openai_shape(response: dict) -> dict:
     """Flatten Gemini's first candidate's parts[] into an OpenAI-style
     `{role, content, tool_calls?}` message."""
-    candidates = response.get("candidates") or []
-    if not candidates:
+    candidate = first_dict(response.get("candidates"))
+    if not candidate:
         raise LlmUnavailable("Gemini returned no candidates.")
-    parts = (candidates[0].get("content") or {}).get("parts") or []
+    content = candidate.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list):
+        parts = []
     text_parts: list[str] = []
     tool_calls: list[dict] = []
     for idx, part in enumerate(parts):

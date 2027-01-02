@@ -464,7 +464,7 @@
         if (s && (s.version !== bundleVersion || (s.build && bundleBuild && s.build !== bundleBuild))) {
             return `The server is on v${s.version}${s.build ? ` · ${s.build}` : ''}. Reload to update this tab.`;
         }
-        if (!bundleBuild) return 'A local build — quote the version when reporting a problem.';
+        if (!bundleBuild) return 'A local build. Quote the version when reporting a problem.';
         return 'Quote this when reporting a problem.';
     });
 </script>

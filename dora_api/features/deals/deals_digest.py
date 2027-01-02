@@ -31,6 +31,7 @@ from datetime import date
 
 from dora_api.domain.money import format_money
 from dora_api.domain.product_offer import discount_percent
+from dora_api.features.alerts.alert_key import DEALS_EMAIL_KEY_PREFIX
 
 
 # 07:00 household-local. Early enough to be read before a weekend shop and to
@@ -88,10 +89,10 @@ class DealsDigest:
         return not self.lines
 
 
-def is_deals_hour(hour: int, deals_hour: int = WEEKLY_DEALS_HOUR) -> bool:
-    """Named for the same reason `is_brief_hour` is — the job should read as
-    intent, and the boundary deserves its own test."""
-    return hour == deals_hour
+def is_deals_time(hour: int, deals_hour: int = WEEKLY_DEALS_HOUR) -> bool:
+    """Whether a run in this local hour may send: the send hour, or any later
+    one that day for a subscriber the earlier runs missed."""
+    return hour >= deals_hour
 
 
 def is_send_day(today: date, send_on_day: int) -> bool:
@@ -111,7 +112,7 @@ def deals_ledger_key(today: date) -> str:
     over correctly across a year boundary, which a `%Y-%W` string does not.
     """
     iso_year, iso_week, _ = today.isocalendar()
-    return f"deals:weekly_email:{iso_year}-W{iso_week:02d}"
+    return f"{DEALS_EMAIL_KEY_PREFIX}{iso_year}-W{iso_week:02d}"
 
 
 def build_deal_lines(

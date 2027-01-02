@@ -16,13 +16,13 @@ same seams:
     at the next restart.
   * **Dedup rides the `AlertInteraction` ledger**, under a week-scoped key —
     the same trick the daily brief uses with its date-scoped one. One row per
-    (user, ISO week), so a restart, a slow previous run or a clock adjustment
-    inside the send hour cannot mail the same deals twice. Reusing that table
-    rather than adding one keeps this feature migration-free.
+    (user, ISO week), written once the mail is sent. Every hourly run from the
+    send hour to the end of the day picks up subscribers with no row yet, so a
+    mail server that was down at 07:15 is tried again, and nobody gets two.
   * **Nothing to say ⇒ nothing sent, and nothing stamped.** A week with no
     active specials does not send an empty mail, and does not burn the ledger
-    row either — if the companion tool pushes data at 07:20 the mail should
-    still go out on the next tick within the hour.
+    row either: if the companion tool pushes data at 07:20 the mail still goes
+    out on the next run that day.
 
 The gate chain, outermost first: SMTP configured → the household send hour → per-user opt-in, active
 account and a *verified* address → this user's chosen weekday → a non-empty
@@ -34,8 +34,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Callable, List
 
-from dora_api.app import app
-from dora_api.domain.entities.alert_interaction import AlertInteraction
+from dora_api.app import app, db
 from dora_api.domain.entities.user import User
 from dora_api.features.app_settings.access import get_or_create_app_setting
 from dora_api.features.app_settings.clock import household_timezone
@@ -44,7 +43,7 @@ from dora_api.features.app_settings.operational_config import (
 )
 from dora_api.features.deals.deals_digest import (DealsDigest, build_digest,
                                                   deals_ledger_key,
-                                                  is_deals_hour, is_send_day,
+                                                  is_deals_time, is_send_day,
                                                   subject_line, text_line)
 from dora_api.features.products.get_products import GetBestDealsHandler
 from dora_api.infrastructure.auth_helpers import spa_deep_link
@@ -53,6 +52,7 @@ from dora_api.infrastructure.email_sender import (email_sender_configured,
 from dora_api.persistence.field import EntityField
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from dora_api.features.alerts import _ledger as ledger
+from dora_api.features.alerts._delivery import mark_sent
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -95,7 +95,7 @@ def send_deals_email(
             repository = SqlAlchemyRepository()
             setting = get_or_create_app_setting(repository)
             local_now = now.astimezone(household_timezone(repository))
-            if not is_deals_hour(local_now.hour):
+            if not is_deals_time(local_now.hour):
                 return 0
             today = local_now.date()
 
@@ -137,6 +137,7 @@ def send_deals_email(
                         deals_url, unsubscribe_url, _send_email,
                     )
                 except Exception as exc:  # noqa: BLE001
+                    db.session.rollback()
                     _LOGGER.warning("deals_email: user %s failed: %s", user.id, exc)
             if sent:
                 _LOGGER.info(
@@ -205,8 +206,8 @@ def _process_user(
         product_dtos, currency, compact=bool(user.deals_email_compact), locale=locale,
     )
     if digest.is_empty:
-        # No specials running. Deliberately does not stamp — see the module
-        # docstring; data can land later in the same hour.
+        # No specials running. Deliberately does not stamp: see the module
+        # docstring; data can land later the same day.
         return 0
 
     subject = subject_line(digest)
@@ -225,16 +226,7 @@ def _process_user(
         text_body=_text_body(digest, unsubscribe_url),
     )
 
-    if existing is None:
-        repository.add(AlertInteraction(
-            user_id=user.id,
-            alert_key=key,
-            created_at=now,
-            last_pushed_at=now,
-        ))
-    else:
-        existing.last_pushed_at = now
-    repository.save_changes()
+    mark_sent(repository, user.id, key, existing, now)
     return 1
 
 

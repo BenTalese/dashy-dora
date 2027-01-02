@@ -9,8 +9,10 @@ relationship object by design, so a missed join fails silently as "no portions"
 and would quietly make every recipe ingredient unconvertible).
 """
 from datetime import datetime, timezone
+from urllib.error import HTTPError
 from uuid import uuid4
 
+import pytest
 import requests
 
 from dora_api.app import app, db
@@ -326,6 +328,57 @@ def test__stock_item__UnrelatedPatch__LeavesTheLinkAlone(api):
 #endregion
 
 
+def _add_foods(rows: list[dict]) -> None:
+    with app.app_context():
+        repo = SqlAlchemyRepository()
+        _offline(repo)
+        for row in rows:
+            repo.add(NutritionFood(
+                id=uuid4(), source=NUTRITION_SOURCE_USDA_SR_LEGACY, kcal_per_100g=50.0, **row))
+        repo.save_changes()
+
+
+def test__lookup__ManyRowsMatch__ThePlainFoodIsNotCutOff(api):
+    _add_foods([
+        {"source_ref": f"z-{i}", "name": f"Soup, zorbit and noodle, variety {i}"} for i in range(40)
+    ] + [
+        {"source_ref": "z-plain", "name": "Zorbits, raw"},
+        {"source_ref": "z-prefix", "name": "Zorbitade"},
+    ])
+
+    names = [r["name"] for r in requests.get(LOOKUP, params={"q": "zorbit"}).json()["results"]]
+    assert names[:2] == ["Zorbits, raw", "Zorbitade"]
+
+
+def test__lookup__Singular__FindsAPluralThatIsSpeltDifferently(api):
+    _add_foods([{"source_ref": "q-1", "name": "Quonkberries, raw"}])
+
+    for query in ("quonkberry", "quonkberries"):
+        names = [r["name"] for r in requests.get(LOOKUP, params={"q": query}).json()["results"]]
+        assert names == ["Quonkberries, raw"], query
+
+
+@pytest.mark.parametrize("error", [
+    HTTPError("https://x", 429, "Too Many Requests", None, None),
+    HTTPError("https://x", 503, "Service Unavailable", None, None),
+    ConnectionResetError("reset by peer"),
+])
+def test__resolve_food__ServiceBusyOrDropped__SaysSoInsteadOf500(api, monkeypatch, error):
+    from dora_api.features.nutrition import lookup
+
+    def fail(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(lookup, "urlopen", fail)
+    monkeypatch.setattr(lookup, "_RETRY_DELAY_SECONDS", 0)
+    resp = requests.post(f"{BASE}/nutrition/foods/resolve", json={
+        "source": "off", "source_ref": "9300675099999",
+    })
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["errors"][""][0]["msg"] == (
+        "Open Food Facts isn't answering right now. Try again in a minute.")
+
+
 #region ---------------- dataset persistence (FU-639) ----------------
 
 
@@ -377,6 +430,58 @@ def test__replace_dataset__PortionsSurviveTheRepositoryIdReassignment(api):
 
 
 #endregion
+
+
+def test__replace_dataset__LinkedItems__KeepTheirFood(api):
+    from dora_api.features.nutrition.dataset_import import ParsedPortion, _replace_dataset
+
+    def release(*rows: tuple[str, str, float]) -> list[NutritionFood]:
+        return [
+            NutritionFood(id=uuid4(), source="usda_sr_legacy", source_ref=ref, name=name, kcal_per_100g=kcal)
+            for ref, name, kcal in rows
+        ]
+
+    with app.app_context():
+        repo = SqlAlchemyRepository()
+        _replace_dataset(repo, "usda_sr_legacy", release(
+            ("keep", "Flour", 364.0), ("gone", "Retired food", 100.0),
+        ), [ParsedPortion(fdc_id="keep", amount=1, measure="cup", gram_weight=125.0)])
+        ids = {f.source_ref: f.id for f in repo.get(NutritionFood).all()}
+
+    kept_item, orphan_item = _make_stock_item("Relink flour"), _make_stock_item("Relink orphan")
+    for item, ref in ((kept_item, "keep"), (orphan_item, "gone")):
+        requests.patch(f"{BASE}/stock-items/{item}", json={"nutrition_food_id": str(ids[ref])})
+
+    with app.app_context():
+        unlinked = _replace_dataset(SqlAlchemyRepository(), "usda_sr_legacy", release(
+            ("keep", "Flour, white", 360.0), ("new", "New food", 10.0),
+        ), [ParsedPortion(fdc_id="keep", amount=1, measure="cup", gram_weight=130.0)])
+        assert unlinked == 1
+
+    def food_of(item: str) -> dict | None:
+        return requests.get(f"{BASE}/stock-items/{item}/detail").json()["nutrition_food"]
+
+    assert food_of(kept_item)["name"] == "Flour, white"
+    assert food_of(orphan_item) is None
+    with app.app_context():
+        rows = SqlAlchemyRepository().get(NutritionPortion).all()
+        assert [p.gram_weight for p in rows if p.nutrition_food_id == ids["keep"]] == [130.0]
+
+
+def test__replace_dataset__FailsPartWay__LeavesTheOldFoodsInPlace(api):
+    from dora_api.features.nutrition.dataset_import import ParsedPortion, _replace_dataset
+
+    def food(name: str) -> NutritionFood:
+        return NutritionFood(id=uuid4(), source="usda_sr_legacy", source_ref="same", name=name, kcal_per_100g=1.0)
+
+    with app.app_context():
+        _replace_dataset(SqlAlchemyRepository(), "usda_sr_legacy", [food("Before")], [])
+        broken = ParsedPortion(fdc_id="same", amount=1, measure="cup", gram_weight=None)
+        with pytest.raises(Exception):
+            _replace_dataset(SqlAlchemyRepository(), "usda_sr_legacy", [food("After")], [broken])
+
+        names = [f.name for f in SqlAlchemyRepository().get(NutritionFood).all() if f.source_ref == "same"]
+        assert names == ["Before"]
 
 
 def test__sources__DatasetImportedBeforeCategories__AsksForAReimport(api):

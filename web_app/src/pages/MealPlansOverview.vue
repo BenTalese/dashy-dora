@@ -681,6 +681,7 @@
     import { useMoneyEnabled } from 'src/composables/useMoneyEnabled';
     import { useQuasar } from 'quasar';
     import type { MealPlanEntry } from 'src/models/mealPlan';
+    import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
     import type { Recipe } from 'src/models/recipe';
     import { useMicroFeedback } from 'src/composables/useMicroFeedback';
     import { computed, nextTick, ref, watch } from 'vue';
@@ -726,7 +727,17 @@
     async function onSwapApplied() {
         // FU-851: a swap bypasses mealPlanStore's writes, so drop the planned-demand cache here too.
         usePlannedDemand().invalidate();
-        await mealPlanStore.getMealPlansAsync();
+        try {
+            await mealPlanStore.getMealPlansAsync();
+        } catch (err) {
+            if (!isAlreadyNotified(err)) {
+                $q.notify({
+                    type: 'negative',
+                    message: "Couldn't reload this week.",
+                    caption: toastCaption(err),
+                });
+            }
+        }
         await planner.loadIngredients();
     }
 
@@ -1002,8 +1013,7 @@
      *  state while a fetch is in flight. Templates and sets are both needed:
      *  the dialog lists them together. */
     async function openApplyTemplate() {
-        await planner.loadRecurringSources();
-        applyTemplateOpen.value = true;
+        if (await planner.loadRecurringSources()) applyTemplateOpen.value = true;
     }
 
     async function onTemplateApply(templateId: string) {
@@ -1011,8 +1021,7 @@
         if (!ok) return;
         applyingTemplate.value = true;
         try {
-            await planner.applyTemplate(templateId);
-            applyTemplateOpen.value = false;
+            if (await planner.applyTemplate(templateId)) applyTemplateOpen.value = false;
         } finally {
             applyingTemplate.value = false;
         }

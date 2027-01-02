@@ -32,6 +32,9 @@ from dora_api.features.assistant import confirm_actions, tools
 
 BASE = "http://localhost:5170/api"
 
+# Stand-ins for a seeded row's name in `_DATA_TOOL_ARGS`.
+ITEM, RECIPE, LOCATION = "<item>", "<recipe>", "<location>"
+
 
 def _schema_names() -> list[str]:
     return [s["function"]["name"] for s in tools.TOOL_SCHEMAS]
@@ -228,6 +231,66 @@ def test__data_tools__every_tool_runs_with_empty_args(api, name):
     assert isinstance(result, list), f"{name} returned {type(result).__name__}"
 
 
+# Empty arguments stop at "name is required" for most tools. These get past
+# that, so the query behind it runs: `find_location` named a field StockItem
+# doesn't have, `/ask` read the error as bad arguments, and "what's in the
+# fridge?" never worked.
+_DATA_TOOL_ARGS = {
+    "search_stock": {"keywords": "milk", "low_only": True, "expiring_soon": True, "flagged_only": True,
+                     "open_only": True, "location_name": "fridge"},
+    "search_products": {"keywords": "cheese", "on_special_only": True, "store_name": "coles"},
+    "search_recipes": {"keywords": "pasta", "cuisine": "italian", "difficulty": "easy",
+                       "max_cook_time_minutes": 60, "favourite_only": True},
+    "suggest_recipes": {"keywords": "pasta", "cuisine": "italian", "difficulty": "easy",
+                        "max_cook_time_minutes": 60, "favourite_only": True, "based_on_stock": True,
+                        "tags_include": ["Vegetarian"], "tags_exclude": ["Vegan"],
+                        "ingredient_exclude": ["peanuts"]},
+    "app_help": {"topic": "add to shopping list"},
+    "convert_measurement": {"amount": "1", "from_unit": "cup", "to_unit": "g", "ingredient": "flour"},
+    "suggest_substitution": {"ingredient": "buttermilk"},
+    "whats_expiring": {"within_days": 7},
+    "find_deals": {"keywords": "cheese", "store_name": "coles"},
+    "pantry_health": {},
+    "meal_plan_for_date": {"date": "2030-01-01", "days_ahead": 7},
+    "meals_in_pool": {},
+    "meals_shortfall": {},
+    "recipes_using_item": {"item_name": ITEM},
+    "get_alerts": {"severity": "high", "kind": "expired"},
+    "stock_item_detail": {"name": ITEM},
+    "recipe_detail": {"name": RECIPE},
+    "shopping_list_contents": {"name": "list"},
+    "meal_detail": {"name": RECIPE},
+    "find_location": {"name": LOCATION, "urgent_only": True},
+    "compare_prices": {"item_name": ITEM},
+    "purchase_price_stats": {"item_name": ITEM},
+    "budget_status": {},
+    "expiry_rescue": {"horizon_days": 7},
+    "waste_insights": {"window_days": 90},
+    "list_suggestions": {},
+    "recipe_for_occasion": {"occasion": "date night"},
+    "meals_cooked_in_range": {"range": "90d", "limit": 5},
+    "spend_by_category": {"range": "90d"},
+    "spend_year_over_year": {"range": "1y"},
+}
+
+
+def test__data_tools__arguments_cover_every_tool():
+    assert set(_DATA_TOOL_ARGS) == set(tools._TOOLS)
+
+
+@pytest.mark.parametrize("name", sorted(tools._TOOLS))
+def test__data_tools__every_tool_runs_with_plausible_args(api, name):
+    seeded = {
+        ITEM: requests.get(f"{BASE}/stock-items").json()["items"][0]["name"],
+        RECIPE: requests.get(f"{BASE}/recipes").json()["items"][0]["name"],
+        LOCATION: "Fridge",
+    }
+    args = {k: seeded.get(v, v) if isinstance(v, str) else v for k, v in _DATA_TOOL_ARGS[name].items()}
+    with app.test_request_context():
+        result = tools.run_tool(name, args)
+    assert isinstance(result, list), f"{name} returned {type(result).__name__}"
+
+
 # Finalisation 11-R8 (R-057) — the SPA's `ConfirmActionType` union must name
 # every proposer; three were missing and the chat only worked because the
 # value arrives from JSON.
@@ -264,9 +327,8 @@ def test__recipes_using_item__finds_the_recipe_from_its_ingredient(api):
 
 
 def test__commit_plan_meal_for_date__PlanWithPastDayAndBatch__AddsKeepingIdsAndBatch(api):
-    """The commit used to resend every unconsumed entry — a past one tripped
-    "Can't plan a meal in the past" — and dropped ids and cook keys, so every
-    forward entry was re-created and its batch lost."""
+    """Adding a meal leaves the week's other entries alone: a past one stays,
+    and forward ones keep their ids and their cook batch."""
     from datetime import date, timedelta
     from uuid import uuid4
 
@@ -277,16 +339,17 @@ def test__commit_plan_meal_for_date__PlanWithPastDayAndBatch__AddsKeepingIdsAndB
 
     meal_plans = f"{BASE}/meal-plans"
     today = date.fromisoformat(requests.get(f"{meal_plans}/today").json()["today"])
+    monday = today + timedelta(days=28 - today.weekday())
     slot = requests.get(f"{BASE}/meal-slots").json()[0]["name"]
     recipe_id = requests.post(f"{BASE}/recipes", json={"name": f"Assistant plan {uuid4().hex[:8]}"}).json()["recipe_id"]
     previous = requests.get(f"{BASE}/app-settings").json()["auto_drain_past_meals"]
     requests.patch(f"{BASE}/app-settings", json={"auto_drain_past_meals": False})
     try:
-        plan = requests.post(meal_plans, json={"start_date": today.isoformat(), "entries": [
-            {"recipe_id": recipe_id, "scheduled_for": today.isoformat(), "slot": slot},
-            {"recipe_id": recipe_id, "scheduled_for": (today + timedelta(days=1)).isoformat(),
+        plan = requests.post(meal_plans, json={"start_date": monday.isoformat(), "entries": [
+            {"recipe_id": recipe_id, "scheduled_for": monday.isoformat(), "slot": slot},
+            {"recipe_id": recipe_id, "scheduled_for": (monday + timedelta(days=1)).isoformat(),
              "slot": slot, "cook_key": "b"},
-            {"recipe_id": recipe_id, "scheduled_for": (today + timedelta(days=2)).isoformat(),
+            {"recipe_id": recipe_id, "scheduled_for": (monday + timedelta(days=2)).isoformat(),
              "slot": slot, "cook_key": "b"},
         ]}).json()
         past_entry = next(e for e in plan["entries"] if e["cook_batch_id"] is None)
@@ -302,8 +365,8 @@ def test__commit_plan_meal_for_date__PlanWithPastDayAndBatch__AddsKeepingIdsAndB
 
         with app.test_request_context():
             result = confirm_actions.commit_plan_meal_for_date({
-                "meal_plan_id": plan["meal_plan_id"], "recipe_id": recipe_id,
-                "meal_name": "x", "scheduled_for": (today + timedelta(days=3)).isoformat(),
+                "recipe_id": recipe_id,
+                "meal_name": "x", "scheduled_for": (monday + timedelta(days=3)).isoformat(),
                 "slot": slot, "servings": 1,
             })
     finally:
@@ -314,6 +377,4 @@ def test__commit_plan_meal_for_date__PlanWithPastDayAndBatch__AddsKeepingIdsAndB
     by_id = {e["meal_plan_entry_id"]: e for e in after["entries"]}
     assert len(after["entries"]) == 4
     assert past_entry["meal_plan_entry_id"] in by_id
-    assert set(forward_before) <= set(by_id)
-    assert len({by_id[i]["cook_batch_id"] for i in forward_before}) == 1
-    assert by_id[next(iter(forward_before))]["cook_batch_id"] is not None
+    assert forward_before == {i: by_id[i]["cook_batch_id"] for i in forward_before}

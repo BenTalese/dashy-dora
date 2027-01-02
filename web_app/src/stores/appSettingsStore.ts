@@ -1,4 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
+import { createLatestLoad, createQueue } from 'src/helpers/latestLoad';
 import AppSettingsApiService, {
     type AppSettings, type UpdateAppSettingsCommand,
 } from 'src/services/api/appSettingsApiService';
@@ -12,17 +13,11 @@ const api = new AppSettingsApiService();
  *  cached row equal to what the server answered. */
 export const useAppSettingsStore = defineStore('appSettings', () => {
     const settings = ref<AppSettings | null>(null);
-    let inflight: Promise<void> | null = null;
+    const row = createLatestLoad(() => api.getAsync(), (answer) => { settings.value = answer; });
 
     /** Concurrent first loads share one request; a failed load rejects and
      *  leaves the cache empty so the next page mount tries again. */
-    const ensureLoadedAsync = (): Promise<void> => {
-        if (settings.value) return Promise.resolve();
-        inflight ??= api.getAsync()
-            .then((row) => { settings.value = row; })
-            .finally(() => { inflight = null; });
-        return inflight;
-    };
+    const ensureLoadedAsync = row.ensureLoadedAsync;
 
     /** The row, loading it first if needed. */
     const loadAsync = async (): Promise<AppSettings> => {
@@ -30,20 +25,29 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
         return settings.value as AppSettings;
     };
 
-    const saveAsync = async (command: UpdateAppSettingsCommand): Promise<AppSettings> => {
-        const row = await api.updateAsync(command);
-        settings.value = row;
-        return row;
-    };
+    const queued = createQueue();
+    /** Saves go one at a time, so each answer includes every save before it. */
+    const saveAsync = (command: UpdateAppSettingsCommand): Promise<AppSettings> =>
+        queued(async () => {
+            const answer = await api.updateAsync(command);
+            row.accept(answer);
+            return answer;
+        });
 
     /** Re-read the row after something other than `saveAsync` changed it
      *  (onboarding's Finish writes it server-side, 14-D2). */
     const refreshAsync = async (): Promise<AppSettings> => {
-        settings.value = await api.getAsync();
-        return settings.value;
+        await row.refreshAsync();
+        return settings.value as AppSettings;
     };
 
-    return { settings: readonly(settings), ensureLoadedAsync, loadAsync, saveAsync, refreshAsync };
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        row.reset();
+        settings.value = null;
+    };
+
+    return { settings: readonly(settings), ensureLoadedAsync, loadAsync, saveAsync, refreshAsync, reset };
 });
 
 if (import.meta.hot) {

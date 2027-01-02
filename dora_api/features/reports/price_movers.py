@@ -13,6 +13,8 @@ from dora_api.persistence.aware import as_utc
 from dora_api.domain.entities.stock_item import StockItem
 from dora_api.domain.entities.stock_item_price_observation import (
     StockItemPriceObservation)
+from dora_api.features.app_settings.clock import household_timezone
+from dora_api.features.app_settings.household_date import household_date
 from dora_api.features.stock_items.your_prices import (
     active_price_basis, display_denominator_for_series,
     measurement_system_from_repo, per_unit_in_canonical)
@@ -93,6 +95,7 @@ class ItemPriceMoversHandler:
         # it decides whether a price is quoted per litre or per 100ml, and the
         # item's own chart resolves it the same way.
         system = measurement_system_from_repo(self.repository)
+        tz = household_timezone(self.repository)
 
         rows = session.execute(
             select(StockItemPriceObservation, StockItem.name)
@@ -197,8 +200,8 @@ class ItemPriceMoversHandler:
                 delta=round(delta, 2),
                 delta_pct=round((delta / first_price) * 100, 1),
                 observation_count=len(priced),
-                first_observed_on=first_at.date().isoformat(),
-                last_observed_on=last_at.date().isoformat(),
+                first_observed_on=household_date(first_at, tz).isoformat(),
+                last_observed_on=household_date(last_at, tz).isoformat(),
             ))
 
         # Biggest movement first, in either direction: the question is "what

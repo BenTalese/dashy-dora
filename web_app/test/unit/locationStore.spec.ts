@@ -127,7 +127,7 @@ describe('locationStore — refresh + error handling', () => {
         await store.refreshAsync();
 
         expect(store.tree).toHaveLength(2); // stale-but-usable beats blank
-        expect(store.loadError).toContain('offline');
+        expect(store.loadError).toBe('Something went wrong. Please try again.');
         expect(store.loading).toBe(false);
     });
 
@@ -174,7 +174,7 @@ describe('locationStore — refresh + error handling', () => {
 
         await expect(store.deleteAsync('Z2')).resolves.toBeUndefined();
         expect(m.deleteAsync).toHaveBeenCalledWith('Z2');
-        expect(store.loadError).toContain('blip');
+        expect(store.loadError).toBe('Something went wrong. Please try again.');
     });
 });
 

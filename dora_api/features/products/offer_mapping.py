@@ -102,11 +102,36 @@ def apply_offer_to_product(
     # rather than rebuilt, because rebuilding would break the FK on the
     # owning Product row.
     if product.current_offer is not None and _supersedes(product.current_offer, observed_at):
+        _keep_replaced_price(repository, product)
         product.current_offer.offered_on = observed_at
         product.current_offer.price_now = price_now
         product.current_offer.price_was = effective_price_was
 
     return OfferResult(OfferOutcome.APPENDED, str(historic.id))
+
+
+def _keep_replaced_price(repository: Repository, product: Product) -> None:
+    """A hand-entered product's first price lives only on its current offer, so
+    it goes into the history before the new one replaces it. A finished list
+    that picked it is still priced from it."""
+    current = product.current_offer
+    if current.offered_on is None or not (current.price_now or 0) > 0:
+        return
+    on_file = repository.get(ProductHistoricOffer).one(
+        EntityField(ProductHistoricOffer, "_product_id").eq(product.id)
+        & EntityField(
+            ProductHistoricOffer, ProductHistoricOffer.Fields.OFFERED_ON).eq(current.offered_on)
+    )
+    if on_file is not None:
+        return
+    replaced = ProductHistoricOffer(
+        offered_on=current.offered_on,
+        price_now=current.price_now,
+        price_was=current.price_was,
+        source=None,
+    )
+    product.historic_offers.append(replaced)
+    repository.add(replaced)
 
 
 def _supersedes(current, observed_at: datetime) -> bool:

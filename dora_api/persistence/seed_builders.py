@@ -209,6 +209,8 @@ class SeedBuilders:
         return ri
 
     def make_recipe(self, *, name, collection, ingredients, instructions, **kw):
+        for index, ingredient in enumerate(ingredients):
+            ingredient.sequence = index
         recipe = Recipe(
             available_meals=kw.get("available_meals", 0),
             category=self.categories.get(kw["category"]) if kw.get("category") else None,

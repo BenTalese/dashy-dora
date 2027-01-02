@@ -66,6 +66,7 @@
      * (R-003); this renders them and applies the choice through the existing
      * swap endpoint, so undo and the audit ledger come for free.
      */
+    import { useQuasar } from 'quasar';
     import { computed, ref, watch } from 'vue';
 
     import AppSkeleton from 'src/components/AppSkeleton.vue';
@@ -74,6 +75,7 @@
     import MealPlanApiService from 'src/services/api/mealPlanApiService';
     import type { LighterAlternative } from 'src/services/api/mealPlanApiService';
     import type { MealPlanEntry } from 'src/models/mealPlan';
+    import { isAlreadyNotified, toastCaption } from 'src/services/errorHandling/apiErrorHandler';
 
     const props = defineProps<{
         modelValue: boolean;
@@ -86,6 +88,7 @@
         (e: 'swapped'): void;
     }>();
 
+    const $q = useQuasar();
     const api = new MealPlanApiService();
     const loading = ref(false);
     const applyingId = ref<string | null>(null);
@@ -155,6 +158,14 @@
             });
             emit('swapped');
             open.value = false;
+        } catch (err) {
+            if (!isAlreadyNotified(err)) {
+                $q.notify({
+                    type: 'negative',
+                    message: 'Could not apply the swap.',
+                    caption: toastCaption(err),
+                });
+            }
         } finally {
             applyingId.value = null;
         }

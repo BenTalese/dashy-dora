@@ -1,8 +1,8 @@
 """Bulk-linker endpoints for unlinked recipe ingredients.
 
 IMPL_PLAN_RECIPE_IMPORTER §Chunk 6 — the paste importer lands
-ingredients with ``stock_item_id=NULL`` when RapidFuzz can't match them
-against a tracked ``StockItem`` (Chunk 4 made ``RecipeIngredient``
+ingredients with ``stock_item_id=NULL`` when nothing tracked is plainly the
+same ``StockItem`` (Chunk 4 made ``RecipeIngredient``
 row-persistable in that shape). Linking them one-by-one on each recipe
 is slow; this file exposes a settings-page-shaped bulk workflow:
 

@@ -128,6 +128,19 @@ def api():
         requests.Session = _OriginalSession
 
 
+class _InlineExecutor:
+    def submit(self, task):
+        task()
+
+
+@pytest.fixture(autouse=True)
+def _auth_mail_runs_inline(monkeypatch):
+    """The auth routes finish their mail after the response. In a test that
+    would race the per-test database restore."""
+    from dora_api.infrastructure import auth_helpers
+    monkeypatch.setattr(auth_helpers, "_background", _InlineExecutor())
+
+
 @pytest.fixture(autouse=True)
 def _clear_rate_limit_buckets():
     """Every test starts with empty in-memory rate-limit buckets.
@@ -142,6 +155,8 @@ def _clear_rate_limit_buckets():
     with auth_helpers._buckets_lock:
         auth_helpers._buckets.clear()
         auth_helpers._bucket_windows.clear()
+        auth_helpers._guesses.clear()
+        auth_helpers._known_addresses.clear()
     yield
 
 

@@ -35,8 +35,11 @@ from dora_api.features.nutrition.recipe_rollup import (
 from dora_api.features.nutrition.sources import nutrition_mode
 from dora_api.features.recipes._parse_recipe_from_text import name_beside_amount
 from dora_api.features.recipes.image_flags import recipe_ids_with_image
+from dora_api.features.recipes.ingredient_exclusion import (
+    exclusion_pattern, ingredient_mentions)
 from dora_api.features.recipes.recipe_cost import (estimate_cost_for_ingredients,
                                                    estimate_costs_for)
+from dora_api.features.recipes.recipe_revision import recipe_revision
 from dora_api.features.recipes.recipe_tag_access import (
     find_recipe_ids_with_all_tags, find_recipe_ids_with_any_tags,
     get_tag_ids_for_recipes,
@@ -591,6 +594,10 @@ class RecipeDto:
     # needs the signed-in user plus a bulk belief gather.
     inference_hint: str | None = None
     inference_stock_item_names: List[str] = field(default_factory=list)
+    # A fingerprint of the recipe's content. Detail endpoint only: a save built
+    # from this copy sends it back as `expected_revision` and is refused if
+    # someone else changed the recipe (R-103).
+    revision: str | None = None
 
     @classmethod
     def from_entity(cls, recipe: Recipe, dietary_tag_ids: list[UUID] | None = None, unallocated_meals: int | None = None, levels_by_item=None) -> 'RecipeDto':
@@ -601,10 +608,7 @@ class RecipeDto:
         instance with ``stock_level`` unset (FU-684, R-032). ``None`` falls back
         to the relationship (unit-test stubs)."""
         _Available = recipe.available_meals or 0
-        _IngDtos = [
-            RecipeIngredientDto.from_entity(i, levels_by_item)
-            for i in (recipe.ingredients or [])
-        ]
+        _IngDtos = [RecipeIngredientDto.from_entity(i, levels_by_item) for i in (recipe.ingredients or [])]
         # Distinct missing stock items via the shared cookability rule (R-003) —
         # an ingredient listed on multiple rows is still one shopping line.
         _Missing = missing_count_for(recipe.ingredients, levels_by_item)
@@ -696,10 +700,9 @@ class RecipeFilters:
 
     - tags_include : recipe must carry every tag in this list.
     - tags_exclude : recipe must carry none of the tags in this list.
-    - ingredient_exclude : recipe must not have an ingredient whose stock
-      item name contains any of the substrings (case-insensitive). Lets
-      users say "free from egg" without us having to maintain an allergen
-      taxonomy.
+    - ingredient_exclude : recipe must not have an ingredient that
+      mentions any of the terms (see `ingredient_exclusion`). Lets users
+      say "free from egg" without us having to maintain an allergen taxonomy.
     - cookable : when True, only recipes with nothing missing (the same
       `missing_count == 0` the DTO exposes); when False, only recipes with
       at least one missing ingredient. ``None`` = no constraint.
@@ -929,14 +932,10 @@ class GetRecipesHandler:
         )
 
     def _ingredient_excluded_recipe_ids(self, terms: tuple[str, ...]) -> set[UUID]:
-        """Recipe ids that have at least one ingredient whose stock item
-        name contains any of the (case-insensitive) substrings. Returns
-        an empty set for empty input — caller checks before subtracting.
-        """
-        if not terms:
-            return set()
-        normalised = [t.strip().lower() for t in terms if t.strip()]
-        if not normalised:
+        """Recipe ids with at least one ingredient that mentions any of the
+        terms (`ingredient_exclusion`). Empty set for empty input."""
+        pattern = exclusion_pattern(terms)
+        if pattern is None:
             return set()
         # Walk ingredients with stock-item names loaded — a single query
         # via the eager include. We trade a full scan of the recipe-
@@ -949,11 +948,7 @@ class GetRecipesHandler:
         )
         denied: set[UUID] = set()
         for ing in ingredients:
-            item = ing.stock_item
-            if item is None or not item.name:
-                continue
-            name_lower = item.name.lower()
-            if any(term in name_lower for term in normalised):
+            if ingredient_mentions(ing, pattern):
                 # `_recipe_id` is the FK column on the mapping; the
                 # entity itself doesn't carry a `recipe_id` attribute.
                 fk = ing._recipe_id  # noqa: SLF001
@@ -1659,6 +1654,7 @@ class GetRecipesHandler:
             sections=section_dtos,
             section_count=len(section_dtos),
             step_images=step_image_dtos,
+            revision=recipe_revision(entity),
         )
         _Hydrated = self._hydrate_inference(self._hydrate_expiring_ingredients(
             self._hydrate_unallocated(self._hydrate_has_image([_WithAssoc]))

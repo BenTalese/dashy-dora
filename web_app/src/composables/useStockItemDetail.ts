@@ -287,14 +287,18 @@ function createStockItemDetail(idSource: () => string) {
         $q.notify({ type: 'negative', message, caption: toastCaption(err) });
     }
 
+    // R-101: only the newest request may write, and only for the item on screen
+    // (the peek panel can swap ids mid-flight).
+    let detailRequest = 0;
     async function loadDetail() {
         const id = stockItemId.value;
+        const request = ++detailRequest;
+        const isCurrent = () => request === detailRequest && id === stockItemId.value;
         loading.value = true;
         loadError.value = null;
         try {
             const d = await stockItemApi.getDetailAsync(id);
-            // The peek panel can swap ids mid-flight — drop a stale response.
-            if (id !== stockItemId.value) return;
+            if (!isCurrent()) return;
             const keepDrafts = detail.value?.stock_item_id === d.stock_item_id && isDirty.value;
             detail.value = d;
             hydrateForm(d, keepDrafts);
@@ -302,11 +306,11 @@ function createStockItemDetail(idSource: () => string) {
             // List membership (the "on lists" tab) comes from the shopping-list
             // store, loaded on mount and refreshed by the list actions themselves.
         } catch (err) {
-            if (id !== stockItemId.value) return;
+            if (!isCurrent()) return;
             loadError.value = 'Could not load this stock item.';
             console.warn('stock-item detail load failed', err);
         } finally {
-            if (id === stockItemId.value) loading.value = false;
+            if (isCurrent()) loading.value = false;
         }
     }
 
@@ -392,12 +396,12 @@ function createStockItemDetail(idSource: () => string) {
     });
 
     onMounted(async () => {
-        // Stock groups are page-local (only consumer); load alongside the
-        // other dropdowns so the inline picker has options on first paint.
-        void stockGroupStore.ensureLoadedAsync();
-        // populate the usual-store picker. R-016 ensureLoaded.
-        void storesStore.ensureLoadedAsync();
-        await Promise.all([
+        // A lookup that fails leaves its own picker short; it must not stop the
+        // item from loading (M41 in the 2027-01-02 code review).
+        await Promise.allSettled([
+            loadDetail(),
+            stockGroupStore.ensureLoadedAsync(),
+            storesStore.ensureLoadedAsync(),
             stockLevelStore.ensureLoadedAsync(),
             locationStore.ensureLoadedAsync(),
             stockItemStore.ensureLoadedAsync(),
@@ -408,7 +412,6 @@ function createStockItemDetail(idSource: () => string) {
             pantryBeliefs.loadAsync(),
             plannedDemandCache.loadAsync(),
         ]);
-        await loadDetail();
     });
 
     return {

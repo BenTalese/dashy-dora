@@ -1,3 +1,4 @@
+import math
 from dataclasses import fields
 from datetime import date, datetime
 from typing import Any, Callable, Generic, List
@@ -11,13 +12,16 @@ from dora_api.domain.entities.base_entity import BaseEntity
 from dora_api.domain.exceptions import PersistenceError
 from dora_api.domain.generics import TEntity
 from dora_api.domain.types import EMPTY_UUID
-from dora_api.infrastructure.query_options import (FilterClause,
+from dora_api.infrastructure.query_options import (MAX_SQL_INTEGER,
+                                                   FilterClause,
                                                    InvalidQueryParameter,
                                                    QueryOptions)
 from dora_api.persistence.bool_operation import BoolOperation
 from dora_api.persistence.field import EntityField
 from dora_api.persistence.page import Page
 from dora_api.persistence.table_mappings import _mapper_registry
+
+_BOOL_WORDS = {"1": True, "true": True, "yes": True, "0": False, "false": False, "no": False}
 
 
 class SqlAlchemyRepository:
@@ -44,12 +48,6 @@ class SqlAlchemyRepository:
 
     def get(self, entity_type: type[TEntity]) -> 'SqlAlchemyQueryBuilder[TEntity]':
         return SqlAlchemyQueryBuilder(entity_type, _mapper_registry)
-
-    def reattach_and_save(self, entity: BaseEntity) -> None:
-        """Use when an entity was loaded outside the current session.
-        Example: Loaded in a previous request, serialised, sent to frontend,
-        modified, sent back, deserialised — session has no idea about it"""
-        db.session.merge(entity)
 
     def remove(self, entity: BaseEntity):
         db.session.delete(entity)
@@ -275,6 +273,8 @@ class SqlAlchemyQueryBuilder(Generic[TEntity]):
                 option = option.contains_eager(attr)
             full_query = full_query.options(option)
 
+        full_query = full_query.order_by(*self._included_order_by())
+
         # Preserve the order returned by the sorted/paginated id query.
         results = db.session.execute(full_query).unique().all()
         by_id = {row[0].id: row[0] for row in results}
@@ -319,7 +319,7 @@ class SqlAlchemyQueryBuilder(Generic[TEntity]):
         field_map: dict[str, EntityField] | None,
     ) -> BoolOperation:
         ef = self._resolve_field(clause.field, field_map)
-        coerced = self._coerce_filter_value(ef, clause.value, clause.operator)
+        coerced = self._coerce_filter_value(clause, ef)
         op = clause.operator
         if op == "eq":
             return ef.eq(coerced)
@@ -334,34 +334,46 @@ class SqlAlchemyQueryBuilder(Generic[TEntity]):
         if op == "ge":
             return ef.gte(coerced)
         if op == "ct":
-            return ef.contains(str(coerced))
+            return ef.contains(coerced)
         raise InvalidQueryParameter(f"Unsupported filter operator '{op}'.")
 
     @staticmethod
-    def _coerce_filter_value(ef: EntityField, raw: str, operator: str) -> Any:
-        # "ct" is always a string LIKE; leave raw.
-        if operator == "ct":
-            return raw
+    def _coerce_filter_value(clause: FilterClause, ef: EntityField) -> Any:
+        """The clause's text as its column's type. Anything the column can't
+        be compared with is the caller's mistake, refused here because the two
+        datastores answer it differently (a wrong match, or a 500)."""
+        column = getattr(ef.entity_class, ef.attribute_name)
+        python_type = column.property.columns[0].type.python_type
+        raw = clause.value
 
+        if clause.operator == "ct" and python_type is not str:
+            raise InvalidQueryParameter(
+                f"Filter operator 'ct' only works on text, and '{clause.field}' is not text."
+            )
         try:
-            column = getattr(ef.entity_class, ef.attribute_name)
-            python_type = column.property.columns[0].type.python_type
-        except (AttributeError, NotImplementedError):
-            return raw
-
-        if python_type is bool:
-            return raw.lower() in ("1", "true", "yes")
-        if python_type is int:
-            return int(raw)
-        if python_type is float:
-            return float(raw)
-        if python_type is UUID:
-            return UUID(raw)
-        if python_type is datetime:
-            return datetime.fromisoformat(raw)
-        if python_type is date:
-            return date.fromisoformat(raw)
-        return raw
+            if python_type is str:
+                return raw
+            if python_type is bool:
+                return _BOOL_WORDS[raw.lower()]
+            if python_type is int:
+                number = int(raw)
+                if abs(number) <= MAX_SQL_INTEGER:
+                    return number
+            if python_type is float:
+                number = float(raw)
+                if math.isfinite(number):
+                    return number
+            if python_type is UUID:
+                return UUID(raw)
+            if python_type is datetime:
+                return datetime.fromisoformat(raw)
+            if python_type is date:
+                return date.fromisoformat(raw)
+        except (KeyError, ValueError):
+            pass
+        raise InvalidQueryParameter(
+            f"'{raw}' is not a valid value for the filter field '{clause.field}'."
+        )
 
     def _execute(self) -> List[Any]:
         for chain in self.join_paths.values():
@@ -376,9 +388,19 @@ class SqlAlchemyQueryBuilder(Generic[TEntity]):
                 option = option.contains_eager(attr)
 
             self.query = self.query.options(option)
+        self.query = self.query.order_by(*self._included_order_by())
 
         results = db.session.execute(self.query).unique().all()
         return [row[0] for row in results]
+
+    def _included_order_by(self) -> list:
+        """The included relationships' own `order_by`, parents first.
+        `contains_eager` fills a collection in row order and ignores it."""
+        return [
+            column
+            for chain in self.join_paths.values()
+            for column in (chain[-1].property.order_by or ())
+        ]
 
     def _resolve_attribute(self, entity_type: type, attribute_name: str):
         if not hasattr(entity_type, attribute_name):

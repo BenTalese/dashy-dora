@@ -156,7 +156,7 @@
 
     const $q = useQuasar();
     const {
-        api, listId, detail, setLineQuantity, refreshDetailQuietly,
+        listId, detail, setLineQuantity, updateLineAsync, refreshDetailQuietly,
     } = useShoppingListDetail();
 
     // Every store the household has — "Bought from" offers them all. The page
@@ -287,7 +287,7 @@
             ? storeOptionsFor(line).find((o) => o.value === next.storeId)?.label ?? null
             : null;
         try {
-            await api.updateLineAsync(listId.value, line.line_id, command);
+            await updateLineAsync(listId.value, line.line_id, command);
         } catch (err) {
             line.actual_unit_price = previous.price;
             line.purchased_store_id = previous.storeId;

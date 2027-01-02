@@ -51,16 +51,19 @@ from dora_api.domain.entities.shopping_list import (SHOPPING_LIST_STATUS_DONE,
                                                     ShoppingListLine)
 from dora_api.features.app_settings.access import get_or_create_app_setting
 from dora_api.features.app_settings.clock import household_timezone, household_today
+from dora_api.features.app_settings.household_date import household_date
 from dora_api.domain.entities.app_setting import (ALLOWED_BUDGET_PERIODS,
                                                   AppSetting,
                                                   BUDGET_PERIOD_MONTHLY,
                                                   BUDGET_PERIOD_WEEKLY)
+from dora_api.features.meal_plans.plan_dates import (EARLIEST_PLAN_DATE,
+                                                     LATEST_PLAN_DATE,
+                                                     PLAN_DATE_OUT_OF_RANGE)
 from dora_api.features.routers import BUDGET_ROUTER
 from dora_api.features.shopping_lists._line_price import (LastPurchase,
                                                          latest_purchases,
                                                          line_paid_unit_price,
                                                          spend_lines)
-from dora_api.persistence.aware import as_utc
 from dora_api.infrastructure.api_response import bad_request, ok, unauthorized
 from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.utils import get_request_body
@@ -103,11 +106,6 @@ def _boundary_utc(d: date, tz: ZoneInfo) -> datetime:
     """The household's midnight starting day `d`, as the UTC instant the
     `completed_at` column compares against."""
     return datetime.combine(d, time.min, tzinfo=tz).astimezone(timezone.utc)
-
-
-def _household_date(completed_at: datetime, tz: ZoneInfo) -> date:
-    """Calendar day of a stored instant in the household zone."""
-    return as_utc(completed_at).astimezone(tz).date()
 
 
 def _budget_amount(setting: AppSetting) -> float | None:
@@ -211,7 +209,8 @@ def projected_unit_price(
         return direct
     if line.selected_product_id and line.selected_product_id in current_offer_lookup:
         offer = current_offer_lookup[line.selected_product_id]
-        if offer.price_now is not None:
+        # 0.00 stands for "no price yet" on an ingested product.
+        if (offer.price_now or 0) > 0:
             return float(offer.price_now)
     if line.stock_item_id and line.stock_item_id in last_paid_by_item:
         return last_paid_by_item[line.stock_item_id][1]
@@ -347,6 +346,8 @@ def get_budget_status():
             on_date = date.fromisoformat(on_raw)
         except ValueError:
             return bad_request("`on` must be a date (YYYY-MM-DD).")
+        if not EARLIEST_PLAN_DATE <= on_date <= LATEST_PLAN_DATE:
+            return bad_request(PLAN_DATE_OUT_OF_RANGE)
     dto = GetBudgetStatusHandler(SqlAlchemyRepository()).handle(on_date)
     _LOGGER.debug(
         "budget status user=%s period=%s spent=%.2f remaining=%s",
@@ -408,7 +409,7 @@ class GetBudgetHistoryHandler:
             start, end = period_bounds(anchor, period)
             window_total = sum(
                 line.spent for line in lines
-                if start <= _household_date(line.completed_at, tz) < end
+                if start <= household_date(line.completed_at, tz) < end
             )
             rows.append(BudgetHistoryRowDto(
                 period_start=start.isoformat(),

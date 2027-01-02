@@ -280,6 +280,7 @@ UNIT_TABLE: dict[str, UnitDef] = {
     "millilitre": UnitDef(VOLUME, 1.0, "ml"),
     "milliliters": UnitDef(VOLUME, 1.0, "ml"),
     "millilitres": UnitDef(VOLUME, 1.0, "ml"),
+    "mls": UnitDef(VOLUME, 1.0, "ml"),
     "l": UnitDef(VOLUME, 1000.0, "L"),
     "litre": UnitDef(VOLUME, 1000.0, "L"),
     "liter": UnitDef(VOLUME, 1000.0, "L"),
@@ -287,19 +288,24 @@ UNIT_TABLE: dict[str, UnitDef] = {
     "liters": UnitDef(VOLUME, 1000.0, "L"),
     "smidgen": UnitDef(VOLUME, 0.156, "smidgen"),
     "smidge": UnitDef(VOLUME, 0.156, "smidgen"),
+    "smidgens": UnitDef(VOLUME, 0.156, "smidgen"),
+    "smidges": UnitDef(VOLUME, 0.156, "smidgen"),
     "pinch": UnitDef(VOLUME, 0.3125, "pinch"),
     "pinches": UnitDef(VOLUME, 0.3125, "pinch"),
     "dash": UnitDef(VOLUME, 0.625, "dash"),
     "dashes": UnitDef(VOLUME, 0.625, "dash"),
     "tsp": UnitDef(VOLUME, 5.0, "tsp"),
+    "tsps": UnitDef(VOLUME, 5.0, "tsp"),
     "teaspoon": UnitDef(VOLUME, 5.0, "tsp"),
     "teaspoons": UnitDef(VOLUME, 5.0, "tsp"),
     "tbsp": UnitDef(VOLUME, 20.0, "tbsp"),          # AU metric (20 ml)
+    "tbsps": UnitDef(VOLUME, 20.0, "tbsp"),
     "tablespoon": UnitDef(VOLUME, 20.0, "tbsp"),
     "tablespoons": UnitDef(VOLUME, 20.0, "tbsp"),
     "us tbsp": UnitDef(VOLUME, 14.7868, "US tbsp"),
     "american tbsp": UnitDef(VOLUME, 14.7868, "US tbsp"),
     "us tablespoon": UnitDef(VOLUME, 14.7868, "US tbsp"),
+    "us tablespoons": UnitDef(VOLUME, 14.7868, "US tbsp"),
     "cup": UnitDef(VOLUME, 250.0, "cup"),            # AU metric (250 ml)
     "cups": UnitDef(VOLUME, 250.0, "cup"),
     "us cup": UnitDef(VOLUME, 240.0, "US cup"),
@@ -316,6 +322,7 @@ UNIT_TABLE: dict[str, UnitDef] = {
     "quart": UnitDef(VOLUME, 946.353, "qt"),         # US
     "quarts": UnitDef(VOLUME, 946.353, "qt"),
     "qt": UnitDef(VOLUME, 946.353, "qt"),
+    "qts": UnitDef(VOLUME, 946.353, "qt"),
     "gallon": UnitDef(VOLUME, 3785.41, "gal"),
     "gallons": UnitDef(VOLUME, 3785.41, "gal"),
     "gal": UnitDef(VOLUME, 3785.41, "gal"),
@@ -326,9 +333,11 @@ UNIT_TABLE: dict[str, UnitDef] = {
     "milligrams": UnitDef(MASS, 0.001, "mg"),
     "g": UnitDef(MASS, 1.0, "g"),
     "gm": UnitDef(MASS, 1.0, "g"),
+    "gms": UnitDef(MASS, 1.0, "g"),
     "gram": UnitDef(MASS, 1.0, "g"),
     "grams": UnitDef(MASS, 1.0, "g"),
     "kg": UnitDef(MASS, 1000.0, "kg"),
+    "kgs": UnitDef(MASS, 1000.0, "kg"),
     "kilo": UnitDef(MASS, 1000.0, "kg"),
     "kilos": UnitDef(MASS, 1000.0, "kg"),
     "kilogram": UnitDef(MASS, 1000.0, "kg"),
@@ -570,12 +579,6 @@ def find_unit(unit: str) -> UnitDef | None:
     return UNIT_TABLE.get(norm)
 
 
-def dimension_of(unit: str) -> str | None:
-    """Convenience: the dimension string for *unit*, or None if unknown."""
-    found = find_unit(unit)
-    return found.dimension if found else None
-
-
 def parse_amount(raw: Any) -> float | None:
     """Accept 1, 1.5, "1/2", "1 1/2" — fractions and mixed numbers fall out
     of LLM tool calls more often than clean floats, so handle them here."""
@@ -727,13 +730,27 @@ COMMON_COOKING_UNITS: tuple[str, ...] = (
 )
 
 
+# Plurals that don't just add an "s". Emitted to the SPA with COUNTABLE_UNITS.
+IRREGULAR_UNIT_PLURALS: dict[str, str] = {
+    "leaves": "leaf",
+    "bunches": "bunch",
+    "pinches": "pinch",
+    "splashes": "splash",
+}
+
+
+def _singular_unit(unit: str) -> str:
+    normalised = normalise_unit(unit)
+    return IRREGULAR_UNIT_PLURALS.get(normalised) or normalised.removesuffix("s")
+
+
 def is_sub_item_unit(unit: str | None) -> bool:
     """Whether *unit* names a part of a shelf item rather than the item.
-    Accepts plurals, which is how recipes are actually written ("3 cloves")."""
+    Accepts plurals, which is how recipes are actually written ("3 cloves",
+    "6 leaves")."""
     if not unit:
         return False
-    normalised = normalise_unit(unit)
-    return normalised in SUB_ITEM_UNITS or normalised.rstrip("s") in SUB_ITEM_UNITS
+    return _singular_unit(unit) in SUB_ITEM_UNITS
 
 
 def food_specific_mass(unit: str | None) -> FoodSpecificMass | None:
@@ -741,9 +758,7 @@ def food_specific_mass(unit: str | None) -> FoodSpecificMass | None:
     everywhere. Accepts plurals ("sticks")."""
     if not unit:
         return None
-    normalised = normalise_unit(unit)
-    return FOOD_SPECIFIC_MASS_UNITS.get(
-        normalised) or FOOD_SPECIFIC_MASS_UNITS.get(normalised.rstrip("s"))
+    return FOOD_SPECIFIC_MASS_UNITS.get(_singular_unit(unit))
 
 
 def food_specific_mass_applies(unit: str | None, ingredient: str | None) -> bool:
@@ -876,10 +891,6 @@ def convert_temperature(amount: float, from_unit: str, to_unit: str) -> float | 
         return v + 273.15
 
     return from_c(to_c(amount, f), t)
-
-
-def is_gas_mark_alias(token: str) -> bool:
-    return normalise_unit(token) in GAS_MARK_ALIASES
 
 
 # ── Price-entry convenience (chunk 3 / B3) ────────────────────────────────

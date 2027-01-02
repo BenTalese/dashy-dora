@@ -37,8 +37,9 @@ in the new target state (matches `MealPlanSwapLedger` — never mutate
 past history; write forward).
 
 **Pool math.** Uses `features/recipes/pool.py:bump_pool` (Chunk 2's
-one authority). No inline arithmetic; the floor-at-zero rule lives in
-one SQL CASE WHEN. A `cook_fresh` entry is pool-neutral under every
+one authority). The pool can be shorter than the plan, so every receipt
+records the portions the meal really holds (`drained_servings`), and a
+correction gives back no more than that. A `cook_fresh` entry is pool-neutral under every
 verb — it was cooked on its day and never touched the pool.
 
 Rate-limited 60/min per authenticated user via the shared `subject`
@@ -59,10 +60,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
 from dora_api.app import db
+from dora_api.domain.entities.meal_plan_entry import MealPlanEntry
 from dora_api.domain.entities.meal_plan_reconcile_receipt import (
     STATE_RESOLVED_ADJUSTED, STATE_RESOLVED_CONFIRMED, STATE_RESOLVED_DEFERRED,
     STATE_RESOLVED_NOT_COOKED, STATE_UNRESOLVED_AUTO, STATE_UNRESOLVED_MANUAL)
 from dora_api.features.app_settings.clock import household_today
+from dora_api.features.meal_plans.pool_drain import drain_pool
 from dora_api.features.recipes.pool import bump_pool
 from dora_api.features.routers import MEAL_PLAN_ROUTER
 from dora_api.infrastructure.api_response import (bad_request, not_found, ok,
@@ -71,6 +74,7 @@ from dora_api.infrastructure.auth_helpers import (rate_limit,
                                                   rate_limit_remaining_seconds)
 from dora_api.infrastructure.decorators import has_request_body
 from dora_api.infrastructure.utils import get_request_body
+from dora_api.persistence.row_lock import serialise_on
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from dora_api.persistence.aware import as_utc
 from dora_api.persistence.uuid_key import uuid_bind, uuid_key
@@ -438,7 +442,8 @@ def _bind(value) -> bytes | str:
 def _latest_receipt(entry_id) -> Optional[dict]:
     row = db.session.execute(
         text(
-            'SELECT state, original_servings, actual_servings, cooked_on, created_at '
+            'SELECT state, original_servings, actual_servings, cooked_on, created_at, '
+            '       drained_servings '
             'FROM "MealPlanReconcileReceipt" '
             'WHERE meal_plan_entry_id = :eid '
             # FU-529: `id` is the deterministic tie-break so "latest" is
@@ -464,12 +469,12 @@ def _load_entry(entry_id: UUID) -> Optional[dict]:
     return dict(row) if row else None
 
 
-def _effective_drained(latest: Optional[dict], entry_planned_servings: int,
+def _claimed_servings(latest: Optional[dict], entry_planned_servings: int,
                        entry_consumed_at) -> int:
-    """How many servings the recipe pool currently reflects as drained
-    for this entry. Determined by the latest receipt's state (if any)
-    or by `consumed_at` for entries that predate any receipt (edge case
-    — the sweep should have written one)."""
+    """How many servings this entry currently counts as eaten. Determined by
+    the latest receipt's state (if any) or by `consumed_at` for entries that
+    predate any receipt (an edge case; the sweep should have written one). The
+    pool may have held fewer: see `_drained_servings`."""
     if latest is None:
         return entry_planned_servings if entry_consumed_at is not None else 0
     state = latest["state"]
@@ -481,11 +486,9 @@ def _effective_drained(latest: Optional[dict], entry_planned_servings: int,
         return 0
     if state == STATE_RESOLVED_DEFERRED:
         # FU-594 — "Skip for now" is neutral: it never changes the pool, so a
-        # deferred entry still carries whatever drain the sweep left it with.
+        # deferred entry still counts as whatever the sweep left it as.
         # `consumed_at` tracks that (auto-drain stamped it, manual didn't), so
-        # the *next* verb after a skip recomputes its delta from the true drain
-        # instead of treating a deferred entry as un-drained (which would make
-        # a following `cooked` drain a second time).
+        # a `cooked` after a skip doesn't drain a second time.
         return entry_planned_servings if entry_consumed_at is not None else 0
     if state == STATE_UNRESOLVED_AUTO:
         # Sweep drained on auto-drain-ON.
@@ -494,13 +497,21 @@ def _effective_drained(latest: Optional[dict], entry_planned_servings: int,
     return 0
 
 
-def _target_drained(verb: str, entry_planned_servings: int,
-                    actual_servings: Optional[int]) -> int:
+def _drained_servings(latest: Optional[dict], claimed: int) -> int:
+    """Portions this entry really took from the pool. A receipt from before
+    that was recorded has only the claim to go on."""
+    if latest is None or latest["drained_servings"] is None:
+        return claimed
+    return int(latest["drained_servings"])
+
+
+def _target_servings(verb: str, entry_planned_servings: int,
+                     actual_servings: Optional[int]) -> int:
     if verb == VERB_COOKED or verb == VERB_COOKED_LATER:
         return entry_planned_servings
     if verb == VERB_COOKED_ADJUSTED:
         return int(actual_servings or 0)
-    # not_cooked → no drain. (skip never reaches here — the caller treats it as
+    # not_cooked → nothing eaten. (skip never reaches here; the caller treats it as
     # pool-neutral, FU-594.)
     return 0
 
@@ -554,6 +565,10 @@ def submit_verb(entry_id: UUID):
     # Everything below runs on the ORM session so `db.session.commit()` at
     # the end commits pool math + receipt insert + consumed_at flip
     # atomically.
+    #
+    # Two answers for one meal take turns, so the second reads the first's
+    # receipt instead of giving the same portions back twice.
+    serialise_on(SqlAlchemyRepository(), MealPlanEntry, entry_id)
     entry = _load_entry(entry_id)
     if entry is None:
         return not_found("MealPlanEntry", entry_id)
@@ -590,30 +605,25 @@ def submit_verb(entry_id: UUID):
         if prev_created >= now:
             now = prev_created + timedelta(microseconds=1)
 
-    # Compute pool delta.
-    # FU-594 — "Skip for now" is neutral: it re-queues the entry (writes a
-    # resolved_deferred receipt below) without changing the pool or consumed_at,
-    # leaving it exactly as the sweep left it. Its target drain therefore equals
-    # its current drain → delta 0. Every other verb recomputes the target.
+    # Move the pool to match the answer. Confirming what the sweep already
+    # settled moves nothing, even when the pool was short that day.
     planned = int(entry["servings"] or 0)
-    current_drained = _effective_drained(latest, planned, entry["consumed_at"])
-    if verb in _DEFERRING_VERBS:
-        target_drained = current_drained
+    claimed = _claimed_servings(latest, planned, entry["consumed_at"])
+    # A meal marked cooked-fresh never touched the pool (owner 2026-09-04).
+    cook_fresh = bool(entry["cook_fresh"])
+    drained_before = 0 if cook_fresh else _drained_servings(latest, claimed)
+    if cook_fresh or verb in _DEFERRING_VERBS:
+        # Skip is neutral (FU-594): it re-queues the meal as the sweep left it.
+        drained = drained_before
     else:
-        target_drained = _target_drained(verb, planned, req.actual_servings)
-    # Owner 2026-09-04 — a meal marked cooked-fresh never entered the pool and
-    # the sweep never drained it (`reconcile_consumed_meals`), so every verb is
-    # pool-neutral on it: nothing to reverse for "didn't cook", nothing to take
-    # for "cooked". Zeroing both sides here rather than teaching each helper the
-    # flag keeps the drain rules one story — this is the exception, stated once.
-    if bool(entry["cook_fresh"]):
-        current_drained = target_drained = 0
-    pool_delta = current_drained - target_drained  # positive = pool goes UP
-
-    if pool_delta != 0:
-        new_pool = bump_pool(entry["recipe_id"], pool_delta)
-    else:
-        new_pool = _read_pool(entry["recipe_id"])
+        target = _target_servings(verb, planned, req.actual_servings)
+        if target > claimed:
+            drained = drained_before + drain_pool(entry["recipe_id"], target - claimed)
+        else:
+            drained = min(drained_before, target)
+            if drained < drained_before:
+                bump_pool(entry["recipe_id"], drained_before - drained)
+    new_pool = _read_pool(entry["recipe_id"])
 
     # Sync consumed_at: cooked verbs stamp now (if not already); not_cooked
     # clears it. Skip is intentionally absent — it leaves consumed_at exactly as
@@ -639,8 +649,8 @@ def submit_verb(entry_id: UUID):
         text(
             'INSERT INTO "MealPlanReconcileReceipt" '
             '(id, meal_plan_entry_id, state, original_servings, actual_servings, '
-            ' cooked_on, resolved_by_user_id, resolved_at, note, created_at) '
-            'VALUES (:id, :eid, :state, :orig, :actual, :cooked_on, :uid, :now, :note, :now)'
+            ' drained_servings, cooked_on, resolved_by_user_id, resolved_at, note, created_at) '
+            'VALUES (:id, :eid, :state, :orig, :actual, :drained, :cooked_on, :uid, :now, :note, :now)'
         ),
         {
             "id": _bind(new_receipt_id),
@@ -648,6 +658,7 @@ def submit_verb(entry_id: UUID):
             "state": target_state,
             "orig": int(entry["servings"] or 0),
             "actual": actual_for_row,
+            "drained": drained,
             "cooked_on": cooked_on_for_row,
             "uid": _bind(user_id),
             "now": now,
@@ -666,7 +677,7 @@ def submit_verb(entry_id: UUID):
     }
     _LOGGER.info(
         "Reconciled entry %s → %s (pool delta %+d, new pool %d)",
-        entry_id, target_state, pool_delta, new_pool,
+        entry_id, target_state, drained_before - drained, new_pool,
     )
     return ok(_verb_payload(
         entry_id=entry["id"],

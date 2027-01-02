@@ -16,24 +16,23 @@ names, AND a per-section sample of up to PREVIEW_ROW_LIMIT row labels so
 the SPA can render the tree without re-downloading the file. Sections
 that overflow the limit set `truncated: true`.
 """
-import json
 import logging
 import os
 import tempfile
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
 import ijson
 from flask import request
-from sqlalchemy import select
-
-from dora_api.app import db
 from dora_api.features.auth.admin_gate import require_admin
 from dora_api.features.data.backup import schema_version_error
 from dora_api.features.data._errors import DataError, invalid, respond_to, upload_missing
 from dora_api.features.data.restore_shared import (
-    DUPLICATE_KEY_BY_BACKUP_KEY,
-    TABLE_NAME_BY_BACKUP_KEY,
+    SECTIONS,
+    existing_duplicate_keys,
+    existing_ids,
+    link_targets,
 )
 from dora_api.features.data.uploads import is_valid_upload_id, staged_path
 from dora_api.features.routers import DATA_ROUTER
@@ -148,19 +147,14 @@ def _iter_section_rows(path: Path, section: str) -> Iterator[dict[str, Any]]:
         yield from ijson.items(fh, f"{section}.item")
 
 
-def _build_existing_duplicate_keys(backup_key: str) -> set:
-    table = db.metadata.tables[TABLE_NAME_BY_BACKUP_KEY[backup_key]]
-    rows = db.session.execute(select(table)).all()
-    column_names = [c.name for c in table.columns]
-    key_fn = DUPLICATE_KEY_BY_BACKUP_KEY[backup_key]
-    return {
-        key_fn({col: row[idx] for idx, col in enumerate(column_names)})
-        for row in rows
-    }
+def _chunked(rows: Iterable[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+    iterator = iter(rows)
+    while chunk := list(islice(iterator, PREVIEW_ROW_LIMIT)):
+        yield chunk
 
 
-def _row_label(row: dict[str, Any]) -> str:
-    return str(row.get("name") or row.get("id") or "<unknown>")
+def _row_label(row: dict[str, Any]) -> str | None:
+    return row.get("name") or row.get("username")
 
 
 def _summarise(
@@ -178,25 +172,50 @@ def _summarise(
     duplicates: dict[str, list[str]] = {}
     samples: dict[str, dict[str, Any]] = {}
 
-    for backup_key in TABLE_NAME_BY_BACKUP_KEY:
+    # File id to existing id, so a product at a store this install knows under
+    # another id still reads as a duplicate.
+    matched: dict[str, dict[str, str | None]] = {}
+
+    for section in SECTIONS:
+        backup_key = section.backup_key
         rows = rows_for(backup_key)
         if rows is None:
             return None, f"Section '{backup_key}' must be a list."
-        key_fn = DUPLICATE_KEY_BY_BACKUP_KEY.get(backup_key)
-        existing_keys = _build_existing_duplicate_keys(backup_key) if key_fn else None
+        existing_keys = existing_duplicate_keys(backup_key) if section.pickable else {}
+        links = link_targets(backup_key)
+        matched[backup_key] = {}
 
         count = 0
         dup_names: list[str] = []
         sample_rows: list[dict[str, Any]] = []
-        for row in rows:
-            count += 1
-            if len(sample_rows) < PREVIEW_ROW_LIMIT:
-                sample_rows.append({
-                    "id": str(row.get("id")) if row.get("id") is not None else f"row-{count}",
-                    "name": _row_label(row),
-                })
-            if existing_keys is not None and key_fn(row) in existing_keys:
-                dup_names.append(_row_label(row))
+        for chunk in _chunked(rows):
+            here = existing_ids(
+                backup_key, [str(r["id"]) for r in chunk if r.get("id")],
+            ) if section.pickable else set()
+            for row in chunk:
+                count += 1
+                row_id = str(row["id"]) if row.get("id") is not None else f"row-{count}"
+                duplicate = row_id in here
+                if section.pickable and not duplicate:
+                    key = section.duplicate_key_fn({
+                        **row,
+                        **{c: matched[t].get(str(row.get(c))) or row.get(c)
+                           for c, t in links.items() if t in matched},
+                    })
+                    if key is not None and key in existing_keys:
+                        duplicate = True
+                        matched[backup_key][row_id] = existing_keys[key]
+                label = _row_label(row)
+                if duplicate:
+                    dup_names.append(label or row_id)
+                if len(sample_rows) < PREVIEW_ROW_LIMIT:
+                    sample_rows.append({
+                        "id": row_id,
+                        "name": label,
+                        # What tells unnamed rows apart.
+                        "date": row.get("start_date") or row.get("created_at"),
+                        "duplicate": duplicate,
+                    })
 
         entity_counts[backup_key] = count
         if dup_names:
@@ -258,6 +277,10 @@ def inspect_backup():
         if err is not None:
             return bad_request(err)
         return ok(result)
+    except ValueError as exc:
+        # An id or date in the file that isn't one.
+        _LOGGER.warning("inspect_backup could not read the file: %s", exc)
+        return bad_request("Couldn't read that backup file.")
     finally:
         if owns_path and path is not None:
             try:

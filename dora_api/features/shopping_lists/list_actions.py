@@ -20,7 +20,8 @@ Endpoints:
    `stock_items/unlink_product_from_stock_item.py`.)
 
   POST /api/shopping-lists/<id>/clear
-      Deletes every line on the list. The list itself stays.
+      Deletes every line on the list. The list itself stays, and so do the
+      stock levels its ticks set.
 
 (X5 auto-generate moved to its own module — see auto_generate.py.)
 """
@@ -33,10 +34,10 @@ from dora_api.domain.entities.shopping_list import (ShoppingList,
                                                     ShoppingListLine)
 from dora_api.features.routers import SHOPPING_LIST_ROUTER
 from dora_api.features.shopping_lists._line_anchor import line_anchor_key
-from dora_api.features.shopping_lists._restock import release_lines
 from dora_api.infrastructure.api_response import (business_rule_violation, ok,
                                                   not_found)
 from dora_api.persistence.field import EntityField
+from dora_api.persistence.row_lock import serialise_on
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from dora_api.infrastructure.ports import Repository
 
@@ -65,6 +66,11 @@ class MoveLinesHandler:
     def handle(self, source_id: UUID, target_id: UUID) -> MoveLinesResponse:
         if source_id == target_id:
             return MoveLinesResponse(same_list=True)
+
+        # Always in the same order, so two moves in opposite directions can't
+        # wait on each other.
+        for list_id in sorted((source_id, target_id)):
+            serialise_on(self.repository, ShoppingList, list_id)
 
         source = self.repository.get(ShoppingList).by_id(source_id)
         if source is None:
@@ -167,9 +173,6 @@ class ClearListHandler:
         lines: List[ShoppingListLine] = self.repository.get(ShoppingListLine).all(
             EntityField(ShoppingListLine, "shopping_list_id").eq(shopping_list_id)
         )
-        # A ticked line's restock goes back with it (UX v5): clearing the list
-        # says none of it was bought.
-        release_lines(self.repository, lines)
         for line in lines:
             self.repository.remove(line)
         self.repository.save_changes()

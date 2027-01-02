@@ -197,6 +197,9 @@
         }
         index.value += 1;
     }
+
+    /** For the host's keys and voice commands, which page the photos here. */
+    defineExpose({ next, previous, zoomOpen });
 </script>
 
 <style scoped lang="scss">

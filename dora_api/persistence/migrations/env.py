@@ -1,10 +1,14 @@
 import logging
+import sqlite3
 from collections import Counter
 from logging.config import fileConfig
+from pathlib import Path
 
 from flask import current_app
 
 from alembic import context, op
+from alembic.script import ScriptDirectory
+from sqlalchemy import event
 
 
 # R-0NN — wrap op.batch_alter_table so every migration's batch op inherits
@@ -148,6 +152,8 @@ def run_migrations_online():
             # connection already in one as externally managed and never
             # commits the migrations.
             connection.commit()
+            _make_sqlite_ddl_transactional(connection)
+            _copy_sqlite_file_before_upgrade(connection, head_before)
         context.configure(
             connection=connection,
             target_metadata=get_metadata(),
@@ -155,6 +161,9 @@ def run_migrations_online():
             # R-0NN — see run_migrations_offline(). render_as_batch is
             # already in Flask-Migrate's configure_args for SQLite.
             naming_convention=get_metadata().naming_convention,
+            # Postgres already runs the whole upgrade as one transaction; None
+            # keeps its default.
+            transactional_ddl=True if sqlite else None,
             **current_app.extensions['migrate'].configure_args
         )
 
@@ -170,6 +179,35 @@ def run_migrations_online():
             if sqlite:
                 connection.exec_driver_sql('PRAGMA foreign_keys=ON')
                 connection.commit()
+
+
+def _make_sqlite_ddl_transactional(connection):
+    """Python's sqlite3 only opens a transaction for INSERT/UPDATE/DELETE, so
+    each CREATE or DROP used to commit by itself and a boot killed part way
+    left a half-changed schema that couldn't resume. Opening the transaction
+    ourselves makes the whole upgrade all or nothing."""
+    connection.connection.driver_connection.isolation_level = None
+    event.listen(connection, 'begin', lambda conn: conn.exec_driver_sql('BEGIN'))
+
+
+def _copy_sqlite_file_before_upgrade(connection, head_before):
+    """Keep one copy of the database as it was before the latest upgrade, for
+    the case a transaction can't cover: a migration that succeeds and is wrong.
+    Skipped for a new install and when there is nothing to run."""
+    database = connection.engine.url.database
+    heads = frozenset(ScriptDirectory.from_config(config).get_heads())
+    if not head_before or head_before == heads or not database or database == ':memory:':
+        return
+    copy = Path(f'{database}.before-upgrade')
+    partial = Path(f'{copy}.partial')
+    partial.unlink(missing_ok=True)
+    target = sqlite3.connect(partial)
+    try:
+        connection.connection.driver_connection.backup(target)
+    finally:
+        target.close()
+    partial.replace(copy)
+    logger.info('Copied the database to %s before upgrading', copy)
 
 
 def _sqlite_foreign_key_violations(connection):
@@ -192,14 +230,11 @@ def _revision_applied(connection, head_before: frozenset) -> bool:
 
 
 def _check_sqlite_foreign_keys(connection, before):
-    """Refuse to finish the boot if this run introduced dangling references.
-    A loud detector, not a rollback: SQLite's DDL is non-transactional in
-    Alembic (`transactional_ddl = False`), so each revision has already
-    committed by the time this runs — the point is that the operator sees
-    the loss on the boot that caused it, with the pre-upgrade backup still
-    fresh, instead of months later. References that predate the run are left
-    alone: they are not this upgrade's doing, and refusing them would strand
-    the install."""
+    """Undo the upgrade and refuse to boot if it introduced dangling
+    references: this runs inside the upgrade's transaction, so raising rolls
+    every revision back. References that predate the run are left alone: they
+    are not this upgrade's doing, and refusing them would strand the
+    install."""
     introduced = _sqlite_foreign_key_violations(connection) - before
     if introduced:
         detail = ', '.join(f'{child} -> {parent}: {n}' for (child, parent), n in sorted(introduced.items()))

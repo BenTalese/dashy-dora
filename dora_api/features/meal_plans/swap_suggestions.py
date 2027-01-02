@@ -178,8 +178,8 @@ def rank_recipe_swaps(
     cost_by_id: dict,
     planned_recipe_ids: set,
 ) -> List[RecipeSwapCandidate]:
-    """Pure two-pass-A ranker. For each uncooked week entry, find the single
-    best cheaper recipe swap; rank the winners across the week by saving.
+    """Pure ranker. The best cheaper recipe swaps across the week's uncooked
+    entries, biggest saving first: one per meal, and no recipe offered twice.
 
     * `week_entries` — entry objects with `.meal_plan_entry_id`, `.recipe_id`,
       `.recipe_name`, `.scheduled_for`, `.slot`, `.servings`, `.consumed_at`.
@@ -189,7 +189,7 @@ def rank_recipe_swaps(
     * `planned_recipe_ids` — recipes already on the plan; never suggested
       (avoids "cook this Tuesday AND Thursday").
     """
-    winners: List[RecipeSwapCandidate] = []
+    options: List[RecipeSwapCandidate] = []
 
     for entry in week_entries:
         if entry.consumed_at is not None:
@@ -201,8 +201,6 @@ def rank_recipe_swaps(
         if from_cost is None:
             continue  # no baseline → can't rank a saving honestly
 
-        best: Optional[RecipeSwapCandidate] = None
-        best_tier = -1
         for rid, candidate in recipes_by_id.items():
             if rid == entry.recipe_id or rid in planned_recipe_ids:
                 continue
@@ -212,37 +210,42 @@ def rank_recipe_swaps(
             affinity = _affinity_for(from_recipe, candidate)
             if affinity is None:
                 continue
-            chip = _BUDGET_CHIP[affinity]
             saved = round(from_cost - cand_cost, 2)
             if saved <= 0:
                 continue
-            tier = _AFFINITY_TIER[affinity]
-            # Best per entry: most saved, then best chip tier.
-            if best is None or (saved, tier) > (best.saved, best_tier):
-                best = RecipeSwapCandidate(
-                    entry_id=entry.meal_plan_entry_id,
-                    entry_scheduled_for=entry.scheduled_for,
-                    entry_slot=entry.slot,
-                    from_recipe_id=entry.recipe_id,
-                    from_recipe_name=entry.recipe_name,
-                    to_recipe_id=rid,
-                    to_recipe_name=candidate.name,
-                    saved=saved,
-                    reason_chip=chip,
-                    missing_ingredient_names=list(
-                        getattr(candidate, "missing_stock_item_names", []) or []
-                    ),
-                )
-                best_tier = tier
-        if best is not None:
-            winners.append(best)
+            options.append(RecipeSwapCandidate(
+                entry_id=entry.meal_plan_entry_id,
+                entry_scheduled_for=entry.scheduled_for,
+                entry_slot=entry.slot,
+                from_recipe_id=entry.recipe_id,
+                from_recipe_name=entry.recipe_name,
+                to_recipe_id=rid,
+                to_recipe_name=candidate.name,
+                saved=saved,
+                reason_chip=_BUDGET_CHIP[affinity],
+                missing_ingredient_names=list(
+                    getattr(candidate, "missing_stock_item_names", []) or []
+                ),
+            ))
 
-    # Rank across the week: biggest saving first, then chip tier.
+    # Biggest saving first, then chip tier. Each pick uses up its meal and its
+    # recipe, so the set can be applied whole without repeating a dish.
     _budget_tier = {chip: _AFFINITY_TIER[a] for a, chip in _BUDGET_CHIP.items()}
-    winners.sort(
+    options.sort(
         key=lambda c: (c.saved, _budget_tier[c.reason_chip]), reverse=True,
     )
-    return winners[:MAX_CANDIDATES]
+    picked: List[RecipeSwapCandidate] = []
+    used_entries: set = set()
+    used_recipes: set = set()
+    for option in options:
+        if option.entry_id in used_entries or option.to_recipe_id in used_recipes:
+            continue
+        picked.append(option)
+        used_entries.add(option.entry_id)
+        used_recipes.add(option.to_recipe_id)
+        if len(picked) == MAX_CANDIDATES:
+            break
+    return picked
 
 
 @dataclass(frozen=True, slots=True)

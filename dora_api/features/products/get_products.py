@@ -9,7 +9,7 @@ from dora_api.domain.product_offer import discount_percent
 from dora_api.features.products.product_links import (has_image_by_product,
                                                       linked_stock_items)
 from dora_api.features.routers import PRODUCT_ROUTER
-from dora_api.infrastructure.api_response import bad_request, ok, paginated
+from dora_api.infrastructure.api_response import bad_request, paginated
 from dora_api.infrastructure.query_options import (InvalidQueryParameter,
                                                    parse_query_options)
 from dora_api.persistence.field import EntityField

@@ -1,4 +1,4 @@
-"""The recipe vocabulary managers (categories, cuisines, tools) share one
+"""The recipe vocabulary managers (categories, cuisines, tools, dietary tags) share one
 shape: list with recipe counts, create with dedupe + next sequence, rename
 with dedupe, delete reporting how many recipes it touched (finalisation
 01-R5). Each feature module keeps its own DTO and explicit routes and calls
@@ -21,7 +21,7 @@ RecipeCounter = Callable[[Repository], dict[UUID, int]]
 
 
 class VocabularyNameRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=255)
 
 
@@ -32,7 +32,7 @@ class VocabularyCreated:
 
 
 @dataclass(slots=True)
-class VocabularyRenamed:
+class VocabularyUpdated:
     not_found: bool = False
     duplicate: bool = False
 
@@ -90,25 +90,30 @@ class VocabularyHandler(Generic[T]):
             for e in self.repository.get(self.entity_cls).all()
         )
 
-    def create(self, name: str) -> VocabularyCreated:
+    def create(self, name: str, **fields) -> VocabularyCreated:
+        """`fields` is anything the entry holds besides its name and place."""
         if self._clash(name):
             return VocabularyCreated(duplicate=True)
         existing = self.repository.get(self.entity_cls).all()
         next_sequence = max((e.sequence for e in existing), default=-1) + 1
-        entry = self.entity_cls(name=name.strip(), sequence=next_sequence)
+        entry = self.entity_cls(name=name.strip(), sequence=next_sequence, **fields)
         self.repository.add(entry)
         self.repository.save_changes()
         return VocabularyCreated(entry_id=entry.id)
 
-    def rename(self, entry_id: UUID, name: str) -> VocabularyRenamed:
+    def update(self, entry_id: UUID, name: str | None = None, **fields) -> VocabularyUpdated:
+        """Rename when a name is given, and set any other `fields`."""
         entry = self.repository.get(self.entity_cls).by_id(entry_id)
         if entry is None:
-            return VocabularyRenamed(not_found=True)
-        if self._clash(name, except_id=entry_id):
-            return VocabularyRenamed(duplicate=True)
-        entry.name = name.strip()
+            return VocabularyUpdated(not_found=True)
+        if name is not None:
+            if self._clash(name, except_id=entry_id):
+                return VocabularyUpdated(duplicate=True)
+            entry.name = name.strip()
+        for field, value in fields.items():
+            setattr(entry, field, value)
         self.repository.save_changes()
-        return VocabularyRenamed()
+        return VocabularyUpdated()
 
     def delete(self, entry_id: UUID) -> VocabularyDeleted:
         """The recipes' reference is cleared by the FK (ON DELETE SET NULL) or

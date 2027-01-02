@@ -38,7 +38,7 @@
                     v-for="item in results"
                     :key="item.stock_item_id"
                     clickable
-                    :disable="addingId === item.stock_item_id"
+                    :disable="!targetListId || addingId === item.stock_item_id"
                     @click="addItem(item)"
                 >
                     <!-- 2026-09-01 feedback (raised on the twin picker
@@ -62,7 +62,7 @@
                 <q-item
                     v-if="newItemName"
                     clickable
-                    :disable="creating"
+                    :disable="!targetListId || creating"
                     @click="createAndAdd"
                 >
                     <q-item-section side>
@@ -231,7 +231,8 @@
 
     async function createAndAdd() {
         const name = newItemName.value;
-        if (!name || !targetListId.value || creating.value) return;
+        const listId = targetListId.value;
+        if (!name || !listId || creating.value) return;
         const outLevel = findLevelBySequence(stockLevelStore.stockLevels, OUT_OF_STOCK_SEQUENCE);
         if (!outLevel) {
             $q.notify({ type: 'negative', message: 'No stock levels configured, so a stock item can\'t be created.' });
@@ -245,7 +246,7 @@
                 stock_location_id: null,
             });
             query.value = '';
-            await addItems(targetListId.value, [
+            await addItems(listId, [
                 { stock_item_id: created.stock_item_id, quantity: 1, selected_product_id: null },
             ]);
         } catch (err) {
@@ -286,6 +287,9 @@
             return;
         }
 
+        // Never the list the sheet was last open on, even while this loads.
+        targetListId.value = presetListId.value;
+
         const loads: Promise<unknown>[] = [];
         loads.push(stockItemStore.ensureLoadedAsync());
         loads.push(stockLevelStore.ensureLoadedAsync());
@@ -312,16 +316,15 @@
                     caption: toastCaption(err),
                 });
             }
-            return;
         }
+        if (!isOpen.value || targetListId.value) return;
 
         // An explicit preset or the remembered per-tab target
         // (quickAddTargetListId) win; otherwise the first open list. (FU-603's
         // "prefer a draft over the shop in progress" went with the shopping
         // status in UX v5.)
-        const fallbackListId = listOptions.value[0]?.value ?? null;
         targetListId.value =
-            presetListId.value ?? quickAddTargetListId.value ?? fallbackListId;
+            quickAddTargetListId.value ?? listOptions.value[0]?.value ?? null;
     });
 </script>
 

@@ -272,6 +272,116 @@ def test__push_job__prunes_gone_subscriptions(api):
     assert live_endpoint in endpoints, "live endpoint should remain"
 
 
+def _network_down(**_kwargs):
+    raise OSError("network down")
+
+
+def test__push_job__NothingDelivered__IsRetriedOnTheNextRun(api):
+    user_id = _me_user_id()
+    _subscribe(f"https://test.push/retry/{uuid.uuid4().hex}")
+    name = f"push-retry-{uuid.uuid4().hex[:8]}"
+    _create_expired_item(name)
+
+    assert send_alerts_push(now=_NOW, _send_push=_network_down) == 0
+    assert _pushed_keys_for(user_id) == set()
+
+    calls, sender = _captured_sender()
+    send_alerts_push(now=_NOW, _send_push=sender)
+    assert any(name in c["payload"]["body"] for c in calls)
+
+
+def test__push_job__LeavesTheDigestsMarksAlone(api):
+    """The brief and the deals email keep their "sent" marks in the same table;
+    clearing one sends that digest again."""
+    from dora_api.features.alerts.send_daily_brief import brief_ledger_key
+    from dora_api.features.deals.deals_digest import deals_ledger_key
+
+    user_id = _me_user_id()
+    _subscribe(f"https://test.push/digest/{uuid.uuid4().hex}")
+    digests = {brief_ledger_key(_NOW.date()), deals_ledger_key(_NOW.date())}
+    with app.app_context():
+        repo = SqlAlchemyRepository()
+        for key in digests:
+            repo.add(AlertInteraction(
+                user_id=user_id, alert_key=key, created_at=_NOW, last_pushed_at=_NOW,
+            ))
+        repo.save_changes()
+
+    send_alerts_push(now=_NOW, _send_push=_captured_sender()[1])
+
+    assert digests <= _pushed_keys_for(user_id)
+
+
+def test__push_job__DeactivatedUser__HearsNothing(api):
+    from dora_api.domain.entities.user import User
+
+    user_id = _me_user_id()
+    _subscribe(f"https://test.push/parked/{uuid.uuid4().hex}")
+    _create_expired_item(f"push-parked-{uuid.uuid4().hex[:8]}")
+    with app.app_context():
+        repo = SqlAlchemyRepository()
+        repo.get(User).by_id(user_id).is_active = False
+        repo.save_changes()
+
+    calls, sender = _captured_sender()
+    assert send_alerts_push(now=_NOW, _send_push=sender) == 0
+    assert calls == []
+
+
+def _at_household_hour(hour: int) -> datetime:
+    from dora_api.features.app_settings.clock import household_timezone
+    with app.app_context():
+        tz = household_timezone(SqlAlchemyRepository())
+    return datetime(2026, 6, 17, hour, 45, tzinfo=tz)
+
+
+def test__daily_brief__FailedSend__GoesOutOnALaterRunThatEveningOnce(api, monkeypatch):
+    from types import SimpleNamespace
+
+    from dora_api.domain.entities.user import User
+    from dora_api.features.alerts import send_daily_brief as job
+
+    _subscribe(f"https://test.push/brief/{uuid.uuid4().hex}")
+    with app.app_context():
+        repo = SqlAlchemyRepository()
+        repo.get(User).by_id(_me_user_id()).daily_brief_enabled = True
+        repo.save_changes()
+    monkeypatch.setattr(job.BuildDailyBriefHandler, "handle", lambda self, **_: SimpleNamespace(
+        is_empty=False, title="Tomorrow", body="Dinner: Curry", url="/#/"))
+
+    calls, sender = _captured_sender()
+    assert job.send_daily_brief(now=_at_household_hour(19), _send_push=_network_down) == 0
+    assert job.send_daily_brief(now=_at_household_hour(20), _send_push=sender) == 1
+    assert job.send_daily_brief(now=_at_household_hour(21), _send_push=sender) == 0
+    assert len(calls) == 1
+
+
+def test__deals_email__FailedSend__GoesOutOnALaterRunThatDayOnce(api, monkeypatch):
+    from dora_api.domain.entities.user import User
+    from dora_api.features.deals import send_deals_email as job
+    from dora_api.features.deals.deals_digest import DealLine, DealsDigest
+
+    user_id = _me_user_id()
+    send_day = _at_household_hour(7).weekday()
+    with app.app_context():
+        repo = SqlAlchemyRepository()
+        for user in repo.get(User).all():
+            user.deals_email_enabled = user.id == user_id
+        me = repo.get(User).by_id(user_id)
+        me.email_verified = True
+        me.send_deals_on_day = send_day
+        repo.save_changes()
+    line = DealLine("Milk", None, "Coles", None, "$2.00", "$4.00", "$2.00", 50, None)
+    monkeypatch.setattr(job, "public_url_ready", lambda: True)
+    monkeypatch.setattr(job, "build_digest", lambda *_, **__: DealsDigest([line], "AUD"))
+
+    sent: list[str] = []
+    assert job.send_deals_email(now=_at_household_hour(7), _send_email=_network_down) == 0
+    assert job.send_deals_email(now=_at_household_hour(8), _send_email=lambda **kw: sent.append(kw["to"])) == 1
+    assert job.send_deals_email(now=_at_household_hour(9), _send_email=lambda **kw: sent.append(kw["to"])) == 0
+    assert len(sent) == 1
+
+
 def test__push_job__no_op_when_no_subscriptions(api):
     name = f"push-empty-{uuid.uuid4().hex[:8]}"
     _create_expired_item(name)

@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue';
-import HealthApiService, { invalidateHealthInfo } from 'src/services/api/healthApiService';
+import { createHealthSetting } from 'src/composables/createSettingLoader';
 
 // Install-wide meal-reconcile posture, read from /api/health (owner 2026-08-13).
 // `autoDrain` picks the /meal-plans/reconcile surface:
@@ -15,43 +15,25 @@ import HealthApiService, { invalidateHealthInfo } from 'src/services/api/healthA
 // save so the surface flips without a full reload.
 
 const autoDrain = ref<boolean>(true); // default matches the server sweep
-const loaded = ref(false);
-let inflight: Promise<void> | null = null;
 
-function load(): Promise<void> {
-    if (!inflight) {
-        inflight = new HealthApiService()
-            .getInfoAsync()
-            .then((info) => {
-                const server = info.reconcile_policy;
-                if (!server) return;
-                autoDrain.value = !!server.auto_drain;
-            })
-            .catch(() => {
-                // Health probe failure ⇒ keep the conservative default (auto).
-            })
-            .finally(() => {
-                loaded.value = true;
-            });
-    }
-    return inflight;
-}
+const setting = createHealthSetting((info) => {
+    const server = info.reconcile_policy;
+    if (!server) return;
+    autoDrain.value = !!server.auto_drain;
+});
 
 /** Force-reload from the server. The admin Meal-reconcile settings page calls
  *  this after saving so the reconcile page picks the right surface without a
  *  full page reload. */
 export function refreshReconcilePolicy(): Promise<void> {
-    loaded.value = false;
-    inflight = null;
-    invalidateHealthInfo();
-    return load();
+    return setting.refresh();
 }
 
 export function useReconcilePolicy() {
-    void load();
+    void setting.load();
     return {
         autoDrain: computed(() => autoDrain.value),
-        reconcilePolicyLoaded: computed(() => loaded.value),
+        reconcilePolicyLoaded: setting.loaded,
         refreshReconcilePolicy,
     };
 }

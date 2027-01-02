@@ -1,4 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
+import { createLatestLoad } from 'src/helpers/latestLoad';
 import type {
     MealPlan, MealPlanIngredients, MealPlanSuggestion,
 } from 'src/models/mealPlan';
@@ -17,27 +18,27 @@ export const useMealPlanStore = defineStore('mealPlan', () => {
     // Household "today" (ISO) in the install's timezone — server-owned (C-2.K).
     const today: Ref<string | null> = ref(null);
 
-    const getMealPlansAsync = async () => {
-        mealPlans.value = await api.getAllPagesAsync();
-    };
+    const list = createLatestLoad(() => api.getAllPagesAsync(), (plans) => { mealPlans.value = plans; });
+    const getMealPlansAsync = list.refreshAsync;
 
     // Planned demand is derived from the plan, so every plan write drops it,
     // whichever surface made the write (FU-851).
     const createMealPlanAsync = async (command: CreateMealPlanCommand) => {
         await api.createAsync(command);
         usePlannedDemand().invalidate();
-        await getMealPlansAsync();
+        await list.refreshAfterWriteAsync();
     };
 
     const updateMealPlanAsync = async (command: UpdateMealPlanCommand) => {
         await api.updateAsync(command);
         usePlannedDemand().invalidate();
-        await getMealPlansAsync();
+        await list.refreshAfterWriteAsync();
     };
 
     const deleteMealPlanAsync = async (id: string) => {
         await api.deleteAsync(id);
         usePlannedDemand().invalidate();
+        list.noteWrite();
         mealPlans.value = mealPlans.value.filter((p) => p.meal_plan_id !== id);
     };
 
@@ -58,6 +59,13 @@ export const useMealPlanStore = defineStore('mealPlan', () => {
         today.value = await api.getTodayAsync();
     };
 
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        list.reset();
+        mealPlans.value = [];
+        today.value = null;
+    };
+
     return {
         mealPlans,
         today,
@@ -68,6 +76,7 @@ export const useMealPlanStore = defineStore('mealPlan', () => {
         getIngredientsForPlanAsync,
         getWeekSuggestionsAsync,
         getTodayAsync,
+        reset,
     };
 });
 

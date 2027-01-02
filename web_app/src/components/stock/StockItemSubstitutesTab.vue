@@ -21,6 +21,7 @@
                 v-for="sub in detail.substitutes"
                 :key="sub.stock_item_id"
                 clickable
+                role="listitem"
                 @click="onOpenSubstitute(sub.stock_item_id)"
             >
                 <q-item-section avatar class="stock-detail__sub-dot">
@@ -100,7 +101,7 @@
                      said nothing and just indented the names. The action
                      is a link, not an addition: the green chain reads as
                      "tie this to that". -->
-                <q-item v-for="si in substituteCandidates" :key="si.stock_item_id" clickable @click="onAddSubstitute(si.stock_item_id)">
+                <q-item v-for="si in substituteCandidates" :key="si.stock_item_id" clickable role="listitem" @click="onAddSubstitute(si.stock_item_id)">
                     <q-item-section>{{ si.name }}</q-item-section>
                     <q-item-section side>
                         <BaseButton

@@ -8,7 +8,7 @@
 
 import { computed, ref } from 'vue';
 import type { Router } from 'vue-router';
-import HealthApiService, { invalidateHealthInfo } from 'src/services/api/healthApiService';
+import { createHealthSetting } from 'src/composables/createSettingLoader';
 
 // Admin page that owns the Product Search URL row — the Product data
 // ingestion page since 2026-09-03, where the URL now sits beside the ingestion
@@ -21,40 +21,19 @@ import HealthApiService, { invalidateHealthInfo } from 'src/services/api/healthA
 export const PRODUCT_SEARCH_SETTINGS_PATH = '/settings/admin/system/ingestion';
 
 const url = ref<string>('');
-const loaded = ref(false);
-let inflight: Promise<void> | null = null;
 
-function load(): Promise<void> {
-    if (!inflight) {
-        inflight = new HealthApiService()
-            .getInfoAsync()
-            .then((info) => {
-                url.value = info.products_policy?.search_url ?? '';
-            })
-            .catch(() => {
-                // Unreachable — leave the URL empty; the nav entry stays hidden.
-            })
-            .finally(() => {
-                loaded.value = true;
-            });
-    }
-    return inflight;
-}
+const setting = createHealthSetting((info) => {
+    url.value = info.products_policy?.search_url ?? '';
+});
 
 export function useProductSearchUrl() {
-    void load();
+    void setting.load();
     const configured = computed(() => url.value.trim().length > 0);
-    function refresh(): Promise<void> {
-        loaded.value = false;
-        inflight = null;
-        invalidateHealthInfo();
-        return load();
-    }
     return {
         url,
-        loaded,
+        loaded: setting.loaded,
         configured,
-        refresh,
+        refresh: setting.refresh,
     };
 }
 

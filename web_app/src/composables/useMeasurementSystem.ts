@@ -1,5 +1,7 @@
 import { computed, ref } from 'vue';
 
+import { createHealthSetting } from 'src/composables/createSettingLoader';
+
 import {
     UNIT_SYSTEMS,
     UNIVERSAL_CANONICAL_UNITS,
@@ -30,41 +32,15 @@ import {
 const DEFAULT_SYSTEM: MeasurementSystem = 'metric';
 
 const system = ref<MeasurementSystem>(DEFAULT_SYSTEM);
-const loaded = ref(false);
-let inflight: Promise<void> | null = null;
 
 function isMeasurementSystem(value: unknown): value is MeasurementSystem {
     return value === 'metric' || value === 'imperial' || value === 'us';
 }
 
-function load(fresh = false): Promise<void> {
-    if (!inflight) {
-        // Imported lazily rather than at module scope. The health service pulls
-        // in axios and Quasar, which touch `window` on import — and this
-        // composable is now reached from pure unit-vocabulary code that a
-        // node-environment test exercises without a DOM. The dynamic import
-        // also means a page that never actually asks for the system never
-        // loads the client at all.
-        inflight = import('src/services/api/healthApiService')
-            .then((mod) => {
-                if (fresh) mod.invalidateHealthInfo();
-                return new mod.default().getInfoAsync();
-            })
-            .then((info) => {
-                const value = info.locale_policy?.measurement_system;
-                if (isMeasurementSystem(value)) system.value = value;
-            })
-            .catch(() => {
-                // Health probe failure ⇒ keep metric. Pickers still work; the
-                // worst case is a US install briefly seeing metric units,
-                // which is recoverable. Emptying every dropdown is not.
-            })
-            .finally(() => {
-                loaded.value = true;
-            });
-    }
-    return inflight;
-}
+const setting = createHealthSetting((info) => {
+    const value = info.locale_policy?.measurement_system;
+    if (isMeasurementSystem(value)) system.value = value;
+});
 
 /** Canonical units offered under `value`. Mirrors `units.units_for_system`. */
 export function unitsForSystem(value: MeasurementSystem): Set<string> {
@@ -80,25 +56,20 @@ export function unitsForSystem(value: MeasurementSystem): Set<string> {
 }
 
 export function useMeasurementSystem() {
-    void load();
+    void setting.load();
     return {
         /** The install's system. Reactive — starts at metric, corrected once
          *  `/api/health` answers. */
         system,
-        loaded,
+        loaded: setting.loaded,
         /** Canonical units the current system offers, universal ones included. */
         offeredUnits: computed(() => unitsForSystem(system.value)),
         /** Force a re-read (used after Settings saves a new value). */
-        reload: (): Promise<void> => {
-            inflight = null;
-            return load(true);
-        },
+        reload: setting.refresh,
     };
 }
 
 /** Test seam — reset the module singleton between specs. */
 export function __resetMeasurementSystemForTests(): void {
     system.value = DEFAULT_SYSTEM;
-    loaded.value = false;
-    inflight = null;
 }

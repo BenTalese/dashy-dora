@@ -11,18 +11,10 @@ OpenAI also tolerates a self-hosted-relay ``base_url`` (e.g. an
 LiteLLM proxy or Azure-OpenAI front), so the client accepts a base URL
 override; the default is ``https://api.openai.com/v1``.
 """
-import json
-import logging
-from urllib.error import URLError
-from urllib.request import Request, urlopen
-
 from dora_api.infrastructure.llm.llm_client import (LlmClient, LlmUnavailable,
-                                                 is_provider_down,
-                                                 remember_availability,
-                                                 remembered_availability)
+                                                 fetch_json, first_dict, probe)
 
 
-_LOGGER = logging.getLogger(__name__)
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
 
@@ -47,30 +39,20 @@ class OpenAiClient(LlmClient):
     def is_available(self) -> bool:
         if not self._enabled or not self._api_key:
             return False
-        remembered = remembered_availability(self._availability_key)
-        if remembered is not None:
-            return remembered
         # OpenAI's /models is the cheapest auth-gated read; a 401 still
         # tells us the host is up but the key's wrong (treated as "not
         # available" so the fallback fires).
-        available = False
-        try:
-            req = Request(f"{self._base_url}/models", method="GET", headers=self._headers())
-            with urlopen(req, timeout=3) as resp:
-                available = resp.status == 200
-        except (URLError, OSError, ValueError) as exc:
-            _LOGGER.debug("OpenAI not reachable: %s", exc)
-        remember_availability(self._availability_key, available)
-        return available
+        return probe(
+            "OpenAI", f"{self._base_url}/models", self._availability_key, headers=self._headers(),
+        )
 
     def list_models(self) -> list[str]:
-        try:
-            req = Request(f"{self._base_url}/models", method="GET", headers=self._headers())
-            with urlopen(req, timeout=self._timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except (URLError, OSError, ValueError) as exc:
-            raise LlmUnavailable(f"OpenAI request failed: {exc}") from exc
+        data = fetch_json(
+            "OpenAI", f"{self._base_url}/models", timeout=self._timeout, headers=self._headers(),
+        )
         items = data.get("data") or []
+        if not isinstance(items, list):
+            raise LlmUnavailable("OpenAI returned no model list.")
         # Tool-capable chat models only. The exhaustive list is undocumented;
         # filtering by family prefix matches the SDK's recommended set.
         prefixes = ("gpt-4", "gpt-3.5", "o1", "o3")
@@ -94,25 +76,11 @@ class OpenAiClient(LlmClient):
         if tools:
             payload["tools"] = tools
 
-        try:
-            body = json.dumps(payload).encode("utf-8")
-            req = Request(
-                f"{self._base_url}/chat/completions",
-                data=body,
-                method="POST",
-                headers={**self._headers(), "Content-Type": "application/json"},
-            )
-            with urlopen(req, timeout=self._timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except (URLError, OSError, ValueError) as exc:
-            if is_provider_down(exc):
-                remember_availability(self._availability_key, False)
-            raise LlmUnavailable(f"OpenAI request failed: {exc}") from exc
-
-        choices = data.get("choices") or []
-        if not choices:
-            raise LlmUnavailable("OpenAI returned no choices.")
-        message = choices[0].get("message")
+        data = fetch_json(
+            "OpenAI", f"{self._base_url}/chat/completions", timeout=self._timeout,
+            availability_key=self._availability_key, headers=self._headers(), payload=payload,
+        )
+        message = first_dict(data.get("choices")).get("message")
         if not isinstance(message, dict):
             raise LlmUnavailable("OpenAI returned no message.")
         # The OpenAI shape is the lingua franca tools.py / ask_assistant

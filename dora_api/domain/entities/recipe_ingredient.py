@@ -50,6 +50,8 @@ class RecipeIngredient(BaseEntity):
     # Left out of the nutrition rollup: orange rind, a bay leaf, frying oil
     # that gets poured off. Still bought, costed and checked for stock.
     nutrition_ignored: bool = False
+    # Place in the recipe's list, from 0. Written by whoever builds the list.
+    sequence: int = 0
 
     class Fields(BaseEntity.Fields):
         NOTES = "notes"
@@ -64,3 +66,4 @@ class RecipeIngredient(BaseEntity):
         SELECTED_PRODUCT_ID = "selected_product_id"
         QUANTITY_MAX = "quantity_max"
         NUTRITION_IGNORED = "nutrition_ignored"
+        SEQUENCE = "sequence"

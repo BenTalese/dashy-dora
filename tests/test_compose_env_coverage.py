@@ -85,6 +85,9 @@ INTENTIONALLY_OMITTED: dict[str, str] = {
 
     # ── Container-internal; the Dockerfile owns these ────────────────
     "DORA_API_HOST": "bind address inside the container; fixed by the image.",
+    "DORA_CONTAINER_NGINX":
+        "set by startup.sh to say the API sits behind the image's own nginx. "
+        "Set anywhere else, it lets a client forge its address.",
     "DORA_BIND": "gunicorn bind string; derived by startup.sh.",
     "DORA_SPA_DIR": "path to the built SPA inside the image.",
     "DORA_BUILD_ID": "baked into the image by the Dockerfile's build arg (compose passes it under build.args).",

@@ -29,8 +29,11 @@ def test__health_check__reports_db_reachability(api, monkeypatch):
     def _boom(*_a, **_k):
         raise RuntimeError("db down")
     with app.app_context():
-        monkeypatch.setattr(db.engine, "connect", _boom)
-    resp = requests.get(base_route)
+        engine = db.engine
+    # Undone before the fixtures clean up, which need the database back.
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "connect", _boom)
+        resp = requests.get(base_route)
     assert resp.status_code == 200
     assert resp.json()["db"] == "unreachable"
 

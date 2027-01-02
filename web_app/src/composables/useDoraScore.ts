@@ -15,6 +15,8 @@ const loading = ref(false);
 const error = ref<string | null>(null);
 let fetchedAt = 0;
 let inflight: Promise<void> | null = null;
+// Bumped at sign-out, so an answer still on its way is dropped.
+let session = 0;
 
 const STALE_AFTER_MS = 5 * 60_000;
 
@@ -22,23 +24,37 @@ function refresh(): Promise<void> {
     if (inflight) return inflight;
     loading.value = true;
     error.value = null;
+    const mine = session;
     const p = api.getDoraScoreAsync()
         .then((dto) => {
+            if (mine !== session) return;
             value.value = dto;
             fetchedAt = Date.now();
         })
         .catch((err: unknown) => {
+            if (mine !== session) return;
             // The card v-ifs itself away on error — a 500 shouldn't
             // block the rest of the dashboard from rendering.
             error.value = err instanceof Error ? err.message : String(err);
             value.value = null;
         })
         .finally(() => {
+            if (mine !== session) return;
             loading.value = false;
             inflight = null;
         });
     inflight = p;
     return p;
+}
+
+/** Forget the score at sign-out. */
+export function clearDoraScore(): void {
+    session += 1;
+    value.value = null;
+    error.value = null;
+    loading.value = false;
+    fetchedAt = 0;
+    inflight = null;
 }
 
 export function useDoraScore(): {

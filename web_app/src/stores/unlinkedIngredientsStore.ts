@@ -1,4 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
+import { createLatestLoad } from 'src/helpers/latestLoad';
 import RecipeApiService from 'src/services/api/recipeApiService';
 import { readonly, ref } from 'vue';
 
@@ -11,32 +12,29 @@ const recipeApiService = new RecipeApiService();
  *  caches the count for cross-surface display. */
 export const useUnlinkedIngredientsStore = defineStore('unlinkedIngredients', () => {
     const count = ref(0);
-    let hydrated = false;
-    let inflight: Promise<void> | null = null;
 
-    const refreshAsync = (): Promise<void> =>
-        recipeApiService.getUnlinkedIngredientCountAsync().then((n) => {
-            count.value = n;
-            hydrated = true;
-        });
+    const list = createLatestLoad(
+        () => recipeApiService.getUnlinkedIngredientCountAsync(),
+        (n) => { count.value = n; },
+    );
+    const refreshAsync = list.refreshAsync;
 
     /** R-016 — lazy hydration. Fetches once, dedupes concurrent first loads.
      *  Call `refreshAsync` directly to force a refetch. */
-    const ensureLoadedAsync = (): Promise<void> => {
-        if (hydrated) return Promise.resolve();
-        inflight ??= refreshAsync().finally(() => { inflight = null; });
-        return inflight;
-    };
+    const ensureLoadedAsync = list.ensureLoadedAsync;
 
     /** Sync the count from a list the caller already fetched. The unlinked
      *  page refetches the full group list after every link, so it feeds the
      *  new count here rather than triggering a second round-trip. */
-    const setCount = (n: number): void => {
-        count.value = n;
-        hydrated = true;
+    const setCount = list.accept;
+
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        list.reset();
+        count.value = 0;
     };
 
-    return { count: readonly(count), refreshAsync, ensureLoadedAsync, setCount };
+    return { count: readonly(count), refreshAsync, ensureLoadedAsync, setCount, reset };
 });
 
 if (import.meta.hot) {

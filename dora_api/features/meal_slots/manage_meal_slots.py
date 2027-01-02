@@ -87,7 +87,7 @@ def get_meal_slots():
 # ───── Create ────────────────────────────────────────────────────────────
 
 class CreateMealSlotRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=50)
 
 
@@ -103,11 +103,11 @@ class CreateMealSlotHandler:
 
     def handle(self, request: CreateMealSlotRequest) -> CreateMealSlotResponse:
         existing = self.repository.get(MealSlot).all()
-        normalised = request.name.strip().lower()
+        normalised = request.name.lower()
         if any(s.name.strip().lower() == normalised for s in existing):
             return CreateMealSlotResponse(duplicate=True)
         next_seq = max((s.sequence for s in existing), default=-1) + 1
-        slot = MealSlot(name=request.name.strip(), sequence=next_seq)
+        slot = MealSlot(name=request.name, sequence=next_seq)
         self.repository.add(slot)
         self.repository.save_changes()
         return CreateMealSlotResponse(meal_slot_id=slot.id)
@@ -178,7 +178,7 @@ def reorder_meal_slots():
 # ───── Rename ────────────────────────────────────────────────────────────
 
 class UpdateMealSlotRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=50)
 
 
@@ -196,7 +196,7 @@ class UpdateMealSlotHandler:
         slot: MealSlot | None = self.repository.get(MealSlot).by_id(meal_slot_id)
         if slot is None:
             return UpdateMealSlotResponse(not_found=True)
-        target = request.name.strip()
+        target = request.name
         normalised = target.lower()
         for s in self.repository.get(MealSlot).all():
             if s.id != meal_slot_id and s.name.strip().lower() == normalised:

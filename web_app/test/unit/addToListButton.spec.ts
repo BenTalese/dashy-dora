@@ -11,10 +11,10 @@
  * `cartStateFor` from src/models/shoppingList — membership fixtures drive
  * the states, so the model logic is exercised too.
  */
-import { flushPromises, mount } from '@vue/test-utils';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { QBtn, QIcon, QItem, QItemSection, QPopupProxy, Quasar } from 'quasar';
 import type { Membership } from 'src/models/shoppingList';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import AddToListButton from 'src/components/AddToListButton.vue';
 
@@ -124,6 +124,9 @@ function onLists(listIds: string[], onTarget = false): Membership {
         })),
     });
 }
+
+// An open menu left mounted runs its timers after jsdom is gone.
+enableAutoUnmount(afterEach);
 
 beforeEach(() => {
     vi.clearAllMocks();

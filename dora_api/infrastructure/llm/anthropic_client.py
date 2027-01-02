@@ -21,17 +21,11 @@ risks rotting. ``list_models`` returns a curated snapshot of the
 tool-capable Claude models; users can also type a model name manually.
 """
 import json
-import logging
-from urllib.error import URLError
-from urllib.request import Request, urlopen
 
 from dora_api.infrastructure.llm.llm_client import (LlmClient, LlmUnavailable,
-                                                 is_provider_down,
-                                                 remember_availability,
-                                                 remembered_availability)
+                                                 fetch_json, probe)
 
 
-_LOGGER = logging.getLogger(__name__)
 DEFAULT_BASE_URL = "https://api.anthropic.com"
 _API_VERSION = "2023-06-01"
 # Carries a tool turn's raw thinking blocks through the provider-neutral
@@ -68,30 +62,17 @@ class AnthropicClient(LlmClient):
     def is_available(self) -> bool:
         if not self._enabled or not self._api_key:
             return False
-        remembered = remembered_availability(self._availability_key)
-        if remembered is not None:
-            return remembered
         # Anthropic doesn't have a cheap "ping" — a tiny no-op message
         # is the standard probe. Costs ~1 input token.
-        available = False
-        try:
-            body = json.dumps({
+        return probe(
+            "Anthropic", f"{self._base_url}/v1/messages", self._availability_key,
+            headers=self._headers(),
+            payload={
                 "model": self._model or _DEFAULT_MODELS[1],
                 "max_tokens": 1,
                 "messages": [{"role": "user", "content": "ping"}],
-            }).encode("utf-8")
-            req = Request(
-                f"{self._base_url}/v1/messages",
-                data=body,
-                method="POST",
-                headers={**self._headers(), "Content-Type": "application/json"},
-            )
-            with urlopen(req, timeout=3) as resp:
-                available = resp.status == 200
-        except (URLError, OSError, ValueError) as exc:
-            _LOGGER.debug("Anthropic not reachable: %s", exc)
-        remember_availability(self._availability_key, available)
-        return available
+            },
+        )
 
     def list_models(self) -> list[str]:
         # No usable /models endpoint — return the curated snapshot.
@@ -119,22 +100,10 @@ class AnthropicClient(LlmClient):
         if anthropic_tools:
             payload["tools"] = anthropic_tools
 
-        try:
-            body = json.dumps(payload).encode("utf-8")
-            req = Request(
-                f"{self._base_url}/v1/messages",
-                data=body,
-                method="POST",
-                headers={**self._headers(), "Content-Type": "application/json"},
-            )
-            with urlopen(req, timeout=self._timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except (URLError, OSError, ValueError) as exc:
-            if is_provider_down(exc):
-                remember_availability(self._availability_key, False)
-            raise LlmUnavailable(f"Anthropic request failed: {exc}") from exc
-
-        return _to_openai_shape(data)
+        return _to_openai_shape(fetch_json(
+            "Anthropic", f"{self._base_url}/v1/messages", timeout=self._timeout,
+            availability_key=self._availability_key, headers=self._headers(), payload=payload,
+        ))
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -219,7 +188,9 @@ def _to_openai_shape(response: dict) -> dict:
     """Flatten Anthropic's `content[]` into an OpenAI-style
     `{role, content, tool_calls?}` message so the rest of the
     pipeline doesn't care which provider answered."""
-    blocks = response.get("content") or []
+    blocks = response.get("content")
+    if not isinstance(blocks, list):
+        raise LlmUnavailable("Anthropic returned no message.")
     text_parts: list[str] = []
     tool_calls: list[dict] = []
     thinking: list[dict] = []

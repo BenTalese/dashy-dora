@@ -155,7 +155,7 @@ def get_template_set_detail(set_id: UUID):
 # ───── Create ────────────────────────────────────────────────────────────────
 
 class CreateSetRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
     template_ids: List[UUID] = Field(default_factory=list)
@@ -184,7 +184,7 @@ class CreateSetHandler:
             return CreateSetResponse(missing_template_ids=missing)
         now = datetime.now(timezone.utc)
         s = MealPlanTemplateSet(
-            name = request.name.strip(),
+            name = request.name,
             description = (request.description or "").strip() or None,
             created_at = now,
             updated_at = now,
@@ -221,7 +221,7 @@ def create_template_set():
 # ───── Update (rename / re-describe / reorder-replace items) ────────────────
 
 class UpdateSetRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
     # When present, fully replaces the ordered item list.
@@ -244,7 +244,7 @@ class UpdateSetHandler:
             return UpdateSetResponse(not_found=True)
         _Set = request.model_fields_set
         if "name" in _Set and request.name is not None:
-            s.name = request.name.strip()
+            s.name = request.name
         if "description" in _Set:
             s.description = (request.description or "").strip() or None
         if "template_ids" in _Set and request.template_ids is not None:

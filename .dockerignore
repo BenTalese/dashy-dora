@@ -1,6 +1,8 @@
 _misc
 .dockerignore
 .env
+.env.*
+!.env.example
 # The frontend's own .env is for `quasar dev` only. Copied into the image it
 # bakes VITE_API_BASE_URL (README step 1 sets it to localhost:5170) into the
 # SPA bundle, so every other device talks to the wrong host (finalisation
@@ -12,6 +14,12 @@ web_app/.env.*
 .gitignore
 # A dev checkout's runtime data: secret key, uploads, backups, logs (FU-1013).
 .local
+data
+cache
+# Its build output and tool caches.
+build
+.hypothesis
+.venv
 .pytest_cache
 .vscode
 **/__pycache__

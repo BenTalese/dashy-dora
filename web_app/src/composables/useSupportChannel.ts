@@ -1,5 +1,7 @@
 import { computed, ref } from 'vue';
 
+import { createHealthSetting } from 'src/composables/createSettingLoader';
+
 // FU-370 — the install's support / "Report an issue" channel, read once
 // per session from the /api/health `support` block. Mirrors the module-level
 // shape of `useImagePolicy` / `useScanningEnabled` (ADR-002: one composable
@@ -30,36 +32,15 @@ export interface SupportPrefill {
 }
 
 const channel = ref<SupportChannel>({ url: '', email: '' });
-const loaded = ref(false);
-let inflight: Promise<void> | null = null;
 
-function load(): Promise<void> {
-    if (!inflight) {
-        // Lazy import: `supportHref` / `currentSupportChannel` are pure and get
-        // imported by the (node-env, network-free) doraIntents eval suite. A
-        // top-level HealthApiService import would drag axios + quasar (which
-        // touch `window`) into that suite and break it, so the health client is
-        // pulled only when a real probe actually runs (browser only).
-        inflight = import('src/services/api/healthApiService')
-            .then(({ default: HealthApiService }) => new HealthApiService().getInfoAsync())
-            .then((info) => {
-                const server = info.support;
-                if (!server) return;
-                channel.value = {
-                    url: (server.url || '').trim(),
-                    email: (server.email || '').trim(),
-                };
-            })
-            .catch(() => {
-                // Health probe failure ⇒ leave the channel empty. The report
-                // affordance just stays hidden; nothing else breaks.
-            })
-            .finally(() => {
-                loaded.value = true;
-            });
-    }
-    return inflight;
-}
+const setting = createHealthSetting((info) => {
+    const server = info.support;
+    if (!server) return;
+    channel.value = {
+        url: (server.url || '').trim(),
+        email: (server.email || '').trim(),
+    };
+});
 
 /** Read-only snapshot for non-Vue callers (e.g. the DoraBot intent handler,
  *  which is a plain module function). Returns the current channel even if the
@@ -98,7 +79,7 @@ export function supportHref(
 }
 
 export function useSupportChannel() {
-    void load();
+    void setting.load();
     const hasChannel = computed(() => !!(channel.value.url || channel.value.email));
-    return { channel, hasChannel, loaded };
+    return { channel, hasChannel, loaded: setting.loaded };
 }

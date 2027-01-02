@@ -15,6 +15,7 @@ from uuid import UUID
 from dora_api.domain.location_breadcrumb import build_breadcrumb
 from dora_api.domain.entities.store import Store
 from dora_api.domain.entities.product import Product
+from dora_api.domain.entities.product_historic_offer import ProductHistoricOffer
 from dora_api.domain.entities.shopping_list import (SHOPPING_LIST_STATUS_DONE,
                                                     ShoppingList,
                                                     ShoppingListLine)
@@ -30,6 +31,7 @@ from dora_api.features.shopping_lists.shopping_list_attachment_access import (
     get_attachment_metadata_for_list)
 from dora_api.infrastructure.api_response import not_found, ok
 from dora_api.infrastructure.session_user import current_user
+from dora_api.persistence.aware import as_utc
 from dora_api.persistence.field import EntityField
 from dora_api.persistence.sqlalchemy_repository import SqlAlchemyRepository
 from dora_api.infrastructure.ports import Repository
@@ -58,20 +60,23 @@ def build_line_offers(item: StockItem | None, selected_product_id: UUID | None) 
     picker."""
     if item is None:
         return []
-    offers = [
-        LineProductOfferDto(
+    offers = []
+    for product in item.products or []:
+        offer = product.current_offer
+        # An ingested product with no price yet carries a 0.00 placeholder.
+        if offer is not None and not (offer.price_now or 0) > 0:
+            offer = None
+        offers.append(LineProductOfferDto(
             product_id = product.id,
             name = product.name,
             brand = product.brand,
             store_id = product.store.id,
             store_name = product.store.name,
             size = product.size,
-            price_now = product.current_offer.price_now if product.current_offer else None,
-            price_was = product.current_offer.price_was if product.current_offer else None,
+            price_now = offer.price_now if offer else None,
+            price_was = offer.price_was if offer else None,
             is_selected = selected_product_id == product.id,
-        )
-        for product in item.products or []
-    ]
+        ))
     offers.sort(key=lambda o: (
         o.price_now if o.price_now is not None else float("inf"),
         o.store_name.lower(),
@@ -244,8 +249,14 @@ def _line_price(line: 'ShoppingListLineDto') -> float:
     return line.estimated_unit_price * (line.quantity or 1)
 
 
-def _line_savings(line: 'ShoppingListLineDto') -> float:
-    """(chosen offer RRP − what you paid) × qty, floored at 0.
+def _offer_shelf_price(line: 'ShoppingListLineDto') -> float | None:
+    """The chosen offer's shelf (was) price, as it stands today."""
+    offer = _first_or_selected(line.offers)
+    return offer.price_was if offer is not None else None
+
+
+def _line_savings(line: 'ShoppingListLineDto', shelf_price: float | None) -> float:
+    """(shelf price − what you paid) × qty, floored at 0.
 
     Only counts once there is a price the *user* stands behind — an entered
     price, or one carried from a past purchase. It used to fall back to the
@@ -253,13 +264,10 @@ def _line_savings(line: 'ShoppingListLineDto') -> float:
     contributing nothing to the total it was supposedly saving against
     (2026-09-17, with the offer rung's removal from the estimate ladder).
     """
-    offer = _first_or_selected(line.offers)
-    if offer is None or offer.price_was is None:
-        return 0.0
     paid = line.estimated_unit_price
-    if paid is None:
+    if shelf_price is None or paid is None:
         return 0.0
-    diff = offer.price_was - paid
+    diff = shelf_price - paid
     if diff <= 0:
         return 0.0
     return diff * (line.quantity or 1)
@@ -270,6 +278,7 @@ def compute_list_totals(
     *,
     spent_only: bool = False,
     brand_colour_by_store: dict[UUID, str | None] | None = None,
+    shelf_price_by_line: dict[UUID, float | None] | None = None,
 ) -> ShoppingListTotalsDto:
     """Aggregate the per-line price/savings into list-level totals. Single source
     for the dashboard's list card (it reads these instead of summing).
@@ -284,7 +293,10 @@ def compute_list_totals(
     shop is finished that line is something you decided not to buy — counting it
     would make the receipt claim money that never left the account, and would put
     unbought items in the "Where you spent it" split. The *counts* are unaffected:
-    the receipt still needs to know how many lines it skipped."""
+    the receipt still needs to know how many lines it skipped.
+
+    ``shelf_price_by_line`` is the shelf price each line froze at finish; a done
+    list passes it so its saving doesn't move with today's offers."""
     total_price = 0.0
     remaining_price = 0.0
     picked_price = 0.0
@@ -308,7 +320,11 @@ def compute_list_totals(
         if spent_only and not line.is_ticked:
             continue
         total_price += price
-        savings_vs_shelf_price += _line_savings(line)
+        savings_vs_shelf_price += _line_savings(
+            line,
+            _offer_shelf_price(line) if shelf_price_by_line is None
+            else shelf_price_by_line.get(line.line_id),
+        )
         _Key = line.resolved_store_id
         _Bucket = _Buckets.get(_Key)
         if _Bucket is None:
@@ -406,6 +422,9 @@ class _DetailContext:
     store_colours: dict[UUID, str | None]
     # (when, price, store_id) of each item's latest actual purchase.
     prior_purchases: dict[UUID, tuple[datetime, float, UUID | None]]
+    # Only on a finished list: each picked product's price when it was
+    # finished. None on an active list, which reads today's offers.
+    offer_price_at_finish: dict[UUID, float] | None
 
 
 class GetShoppingListDetailHandler:
@@ -423,7 +442,7 @@ class GetShoppingListDetailHandler:
         )
         _Lines.sort(key=lambda l: (l.sequence, l.id))
 
-        _Context = self._load_context(shopping_list_id, _Lines)
+        _Context = self._load_context(_List, _Lines)
         _LineDtos = [self._line_dto(line, _Context) for line in _Lines]
 
         # Receipt-photo metadata (any list can hold photos since UX v5).
@@ -449,12 +468,15 @@ class GetShoppingListDetailHandler:
                 _LineDtos,
                 spent_only = _List.status == SHOPPING_LIST_STATUS_DONE,
                 brand_colour_by_store = _Context.store_colours,
+                shelf_price_by_line = (
+                    {l.id: l.list_price_at_pick for l in _Lines} if _List.is_done else None
+                ),
             ),
             lines = _LineDtos,
             attachments = _Attachments,
         )
 
-    def _load_context(self, shopping_list_id: UUID, lines: List[ShoppingListLine]) -> _DetailContext:
+    def _load_context(self, shopping_list: ShoppingList, lines: List[ShoppingListLine]) -> _DetailContext:
         # Product-only lines have no stock_item_id; skip those when
         # assembling the stock-item id set.
         stock_item_ids = list({l.stock_item_id for l in lines if l.stock_item_id})
@@ -495,7 +517,7 @@ class GetShoppingListDetailHandler:
         if any(s.stock_location is not None for s in stock_items.values()):
             locations = {loc.id: loc for loc in self.repository.get(StockLocation).all()}
 
-        prior_purchases = self._prior_purchases(shopping_list_id, stock_item_ids)
+        prior_purchases = self._prior_purchases(shopping_list, stock_item_ids)
 
         # Every store any ladder can land on: `purchased_store_id` overrides,
         # this list's `planned_store_id`, the items' `usual_store_id`, and the
@@ -520,14 +542,52 @@ class GetShoppingListDetailHandler:
             store_names=store_names,
             store_colours=store_colours,
             prior_purchases=prior_purchases,
+            offer_price_at_finish=(
+                self._offer_prices_at(
+                    shopping_list.completed_at,
+                    list({l.selected_product_id for l in lines if l.selected_product_id}),
+                ) if shopping_list.is_done else None
+            ),
         )
 
     def _prior_purchases(
-        self, shopping_list_id: UUID, stock_item_ids: List[UUID],
+        self, shopping_list: ShoppingList, stock_item_ids: List[UUID],
     ) -> dict[UUID, tuple[datetime, float, UUID | None]]:
         """The till prefill, the money ladder's `historic` rung and the store
-        ladder's "where you bought it last time" rung, all from one read."""
-        return latest_purchases(self.repository, stock_item_ids, shopping_list_id)
+        ladder's "where you bought it last time" rung, all from one read. A
+        finished list only sees shops finished before it."""
+        return latest_purchases(
+            self.repository, stock_item_ids, shopping_list.id,
+            before=shopping_list.completed_at if shopping_list.is_done else None,
+        )
+
+    def _offer_prices_at(
+        self, when: datetime | None, product_ids: List[UUID],
+    ) -> dict[UUID, float]:
+        """Each product's latest known offer price at `when`."""
+        if when is None or not product_ids:
+            return {}
+        history = self.repository.get(ProductHistoricOffer).all(
+            EntityField(ProductHistoricOffer, "_product_id").in_(product_ids)
+            & EntityField(ProductHistoricOffer, ProductHistoricOffer.Fields.OFFERED_ON).lte(when)
+            & EntityField(ProductHistoricOffer, ProductHistoricOffer.Fields.PRICE_NOW).gt(0)
+        )
+        history.sort(key=lambda o: o.offered_on)
+        prices = {o._product_id: float(o.price_now) for o in history}
+        # A product that has only ever had one price keeps it as its current offer.
+        unpriced = [i for i in product_ids if i not in prices]
+        products = (
+            self.repository.get(Product).include(Product.Fields.CURRENT_OFFER)
+            .all(EntityField(Product, "id").in_(unpriced))
+        ) if unpriced else []
+        for product in products:
+            offer = product.current_offer
+            if (
+                offer is not None and (offer.price_now or 0) > 0
+                and as_utc(offer.offered_on) <= as_utc(when)
+            ):
+                prices[product.id] = float(offer.price_now)
+        return prices
 
     def _line_dto(self, line: ShoppingListLine, ctx: _DetailContext) -> ShoppingListLineDto:
         item = ctx.stock_items.get(line.stock_item_id) if line.stock_item_id else None
@@ -560,14 +620,23 @@ class GetShoppingListDetailHandler:
         # time, and un-picking it puts the old figure back. It is still an
         # estimate; nothing is recorded as spend until a price is entered
         # in shop mode.
-        picked = next((o for o in offers if o.is_selected), None)
+        #
+        # A finished list is a receipt, so it takes the offer's price as it
+        # was then (or the snapshot older lists froze), never today's.
+        if ctx.offer_price_at_finish is not None:
+            picked_price = (
+                line.picked_offer_price if line.picked_offer_price is not None
+                else ctx.offer_price_at_finish.get(line.selected_product_id)
+            )
+        else:
+            picked_price = next((o.price_now for o in offers if o.is_selected), None)
         estimate: float | None = None
         estimate_source = "none"
         if line.actual_unit_price is not None:
             estimate = float(line.actual_unit_price)
             estimate_source = "actual"
-        elif picked is not None and picked.price_now is not None:
-            estimate = float(picked.price_now)
+        elif picked_price is not None:
+            estimate = float(picked_price)
             estimate_source = "offer"
         elif prior is not None:
             estimate = prior[1]

@@ -69,7 +69,7 @@
                                 variant="danger-ghost"
                                 label="Clear"
                                 :disable="savingKey"
-                                @click="() => onSavePrivateKey('')"
+                                @click="onClearPrivateKey"
                             />
                         </div>
                     </div>
@@ -86,6 +86,7 @@
     import SettingsPageHeader from 'src/components/settings/SettingsPageHeader.vue';
     import BaseButton from 'src/components/BaseButton.vue';
     import EncryptionKeyBanner from 'src/components/settings/EncryptionKeyBanner.vue';
+    import { useConfirm } from 'src/composables/useConfirm';
     import { useSettingsSave } from 'src/composables/useSettingsSave';
     import { useAppSettingsStore } from 'src/stores/appSettingsStore';
     import { computed, ref } from 'vue';
@@ -113,6 +114,17 @@
             () => store.saveAsync({ vapid_private_key: nextValue }),
         );
         if (saved) privateKeyDraft.value = '';
+    }
+
+    const { confirm } = useConfirm();
+    async function onClearPrivateKey() {
+        const confirmed = await confirm({
+            title: 'Clear the private key?',
+            message: "Dora can't show it again. Push notifications stop until you enter a new one.",
+            okLabel: 'Clear',
+            destructive: true,
+        });
+        if (confirmed) await onSavePrivateKey('');
     }
 </script>
 

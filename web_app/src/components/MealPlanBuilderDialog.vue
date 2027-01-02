@@ -534,8 +534,9 @@
         isPastDay: (iso: string) => boolean;
         formatDate: (iso: string) => string;
         moneyEnabled: boolean;
-        /** Persists the (edited) proposal onto the focused week. */
-        buildPlan: (entries: MealPlanEntryCommand[]) => Promise<void>;
+        /** Persists the (edited) proposal onto the focused week. False when it
+         *  didn't save; the planner has already said why. */
+        buildPlan: (entries: MealPlanEntryCommand[]) => Promise<boolean>;
         /** Generates the shopping list; scoped to `recipeIds` when given. */
         /** Opens the planner's shared add-to-list picker, seeded with the
          *  saved week's aggregated demand. */
@@ -923,14 +924,13 @@
     async function onBuild() {
         building.value = true;
         try {
-            await props.buildPlan(proposed.value.map((e) => ({
+            doneState.value = await props.buildPlan(proposed.value.map((e) => ({
                 recipe_id: e.recipe_id,
                 scheduled_for: e.scheduled_for,
                 servings: e.servings,
                 slot: e.slot,
                 ...(validCookKey(e) ? { cook_key: validCookKey(e) as string } : {}),
             })));
-            doneState.value = true;
         } finally {
             building.value = false;
         }

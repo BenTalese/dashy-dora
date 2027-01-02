@@ -60,6 +60,7 @@ from dora_api.features.app_settings.access import money_features_enabled
 from dora_api.features.app_settings.clock import (
     household_locale, household_timezone, household_today,
 )
+from dora_api.features.app_settings.household_date import household_date
 from dora_api.features.routers import STOCK_ITEM_ROUTER
 from dora_api.domain import units
 from dora_api.domain.entities.product import Product
@@ -94,15 +95,6 @@ _LOGGER = logging.getLogger(__name__)
 MONEY_DISABLED_DETAIL = (
     "Buy verdicts need money features, which are turned off for this install."
 )
-
-
-def _local_date(dt: datetime, tz: tzinfo) -> date:
-    """Calendar day of a (UTC) observation timestamp *in the household zone*.
-    FU-525: bucketing UTC timestamps with a bare `.date()` while `today` is
-    household-local (R-021) drifts the day by one for non-UTC households and can
-    flip the wait-hint's `next_low <= today` staleness check. Take the date in
-    the same zone as `today` so the two clocks agree."""
-    return as_utc(dt).astimezone(tz).date()
 
 
 # ── Tunables (single source, easy to iterate) ─────────────────────────
@@ -253,7 +245,7 @@ class VerdictInputs:
     is_on_open_list: bool = False            # drives one_tap_action for "skip"
     today: date = field(default_factory=date.today)
     # Household zone (R-021 / FU-525) — the zone `today` is expressed in, and the
-    # zone UTC observation timestamps are bucketed into via `_local_date` so the
+    # zone UTC observation timestamps are bucketed into via `household_date` so the
     # two clocks agree. Defaults to UTC (tests build samples at UTC-noon).
     tz: tzinfo = timezone.utc
     # The household's region locale for the dates in the copy (FU-969).
@@ -301,7 +293,7 @@ def _price_axis(inputs: VerdictInputs) -> tuple[Optional[VerdictReasonDto], str]
 
     prices = [p for p, _ in samples]
     usual = _trimmed_mean(prices)
-    last_price, last_at = samples[0]
+    last_price, _ = samples[0]
     # Window boundary anchored to household-local midnight (R-021 / FU-525), so
     # the "cheapest in 3 months" cutoff agrees with `today`. Both sides are
     # tz-aware, so the comparison is a correct absolute-instant one.
@@ -310,7 +302,6 @@ def _price_axis(inputs: VerdictInputs) -> tuple[Optional[VerdictReasonDto], str]
         - timedelta(days=_PRICE_RECENT_WINDOW_DAYS)
     )
     recent = [p for p, ts in samples if ts >= horizon]
-    recent_min = min(recent) if recent else last_price
 
     # Every branch carries the same two amounts; only the label differs. They
     # travel as numbers, not prose — see `VerdictReasonDto.amount_last`.
@@ -319,13 +310,21 @@ def _price_axis(inputs: VerdictInputs) -> tuple[Optional[VerdictReasonDto], str]
         "amount_usual": round(usual, 2),
     }
 
-    if last_price <= _CHEAP_BAND_FRACTION * usual and last_price <= recent_min:
+    if last_price <= _CHEAP_BAND_FRACTION * usual:
+        # Newest first, so nothing recent means nothing bought in the window.
+        if recent and last_price <= min(recent):
+            return VerdictReasonDto(
+                axis="price",
+                signal="cheapest_3mo",
+                label="Cheapest you've paid in 3 months",
+                **amounts,
+            ), "cheapest_3mo"
         return VerdictReasonDto(
             axis="price",
-            signal="cheapest_3mo",
-            label="Cheapest you've paid in 3 months",
+            signal="usual_price",
+            label="Less than your usual price last time",
             **amounts,
-        ), "cheapest_3mo"
+        ), "usual_price"
     if last_price >= _ABOVE_BAND_FRACTION * usual:
         return VerdictReasonDto(
             axis="price",
@@ -442,7 +441,7 @@ def _waste_axis(inputs: VerdictInputs) -> tuple[Optional[VerdictReasonDto], str]
         return VerdictReasonDto(
             axis="waste",
             signal="wastes_often",
-            label=f"You've wasted this {int(round(rate * 100))}% of the time",
+            label=f"You've wasted this {min(100, int(round(rate * 100)))}% of the time",
             detail=(
                 f"{inputs.waste_events_12mo} thrown away vs "
                 f"{inputs.purchases_12mo} purchased (last 12 months)"
@@ -486,7 +485,7 @@ def _wait_hint(inputs: VerdictInputs) -> Optional[WaitHintDto]:
     # threshold, not two. `low_dates` sorted oldest→newest so gaps read
     # left-to-right chronologically.
     low_dates = sorted({
-        _local_date(ts, inputs.tz) for price, ts in samples
+        household_date(ts, inputs.tz) for price, ts in samples
         if price <= _CHEAP_BAND_FRACTION * usual
     })
     if len(low_dates) < _MIN_LOWS_FOR_CYCLE:
@@ -720,7 +719,7 @@ def _data_used_dto(inputs: VerdictInputs) -> VerdictDataUsedDto:
         prices = [p for p, _ in inputs.price_samples]
         price_average = round(_trimmed_mean(prices), 2)
         price_last = round(inputs.price_samples[0][0], 2)
-        price_last_at = _local_date(inputs.price_samples[0][1], inputs.tz).isoformat()
+        price_last_at = household_date(inputs.price_samples[0][1], inputs.tz).isoformat()
 
     days_since: Optional[int] = None
     avg_days: Optional[float] = None
@@ -909,7 +908,7 @@ def gather_verdict_inputs_for_items(
         raw_samples.sort(key=lambda s: s[1], reverse=True)
         samples = comparable_price_samples(raw_samples)
         # Every priced purchase is a purchase date, comparable price or not.
-        unique_dates = sorted({_local_date(s[1], tz) for s in raw_samples})
+        unique_dates = sorted({household_date(s[1], tz) for s in raw_samples})
 
         out[item.id] = VerdictInputs(
             price_samples=samples,

@@ -1,6 +1,8 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
+import { createLatestLoad, createQueue } from 'src/helpers/latestLoad';
 import type { AlertKind, AlertPref } from 'src/models/alert';
 import AlertApiService from 'src/services/api/alertApiService';
+import { describeApiError } from 'src/services/errorHandling/apiErrorHandler';
 import { computed, readonly, ref } from 'vue';
 
 const api = new AlertApiService();
@@ -21,20 +23,30 @@ export const useAlertPrefsStore = defineStore('alertPrefs', () => {
     const byKind = computed<Record<string, AlertPref>>(() =>
         Object.fromEntries(prefs.value.map((p) => [p.kind, p])));
 
+    const list = createLatestLoad(async () => (await api.getPrefsAsync()).prefs, (items) => { prefs.value = items; });
+
     const refreshAsync = async () => {
         loading.value = true;
         loadError.value = null;
         try {
-            prefs.value = (await api.getPrefsAsync()).prefs;
+            await list.refreshAsync();
         } catch (err) {
-            loadError.value = String(err);
+            loadError.value = describeApiError(err) || "Couldn't load your alert settings.";
         } finally {
             loading.value = false;
         }
     };
 
-    const setEnabled = async (kind: AlertKind, enabled: boolean) => {
-        prefs.value = (await api.updatePrefAsync({ kind, enabled })).prefs;
+    const queued = createQueue();
+    /** One at a time, so each answer includes every change before it. */
+    const setEnabled = (kind: AlertKind, enabled: boolean): Promise<void> =>
+        queued(async () => list.accept((await api.updatePrefAsync({ kind, enabled })).prefs));
+
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        list.reset();
+        prefs.value = [];
+        loadError.value = null;
     };
 
     return {
@@ -44,6 +56,7 @@ export const useAlertPrefsStore = defineStore('alertPrefs', () => {
         byKind,
         refreshAsync,
         setEnabled,
+        reset,
     };
 });
 

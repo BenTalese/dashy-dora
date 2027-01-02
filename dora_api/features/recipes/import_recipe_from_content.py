@@ -19,31 +19,27 @@ Flow:
 2. ``parse_recipe_from_text`` (Chunks 2-3) turns ``content`` into an
    ``ImportedRecipeDto``.
 3. This handler resolves cuisine + category vocab against existing
-   rows (read-only; no creation) and fuzzy-matches each ingredient's
-   name (``raw_text`` without its amount) against the user's ``StockItem`` set (RapidFuzz, score
-   threshold 70 — unchanged from the FU-196 swap).
+   rows (read-only; no creation) and links each ingredient that is plainly
+   one of the user's ``StockItem`` rows (``_match_imported_ingredient``).
 4. ``source_url`` is stamped onto the DTO as metadata. Never fetched.
 
 Saving still goes through ``POST /api/recipes`` and its own
 ``RecipeIngredientRequest`` shape — Chunk 4 made that route
 accept either ``stock_item_id`` (linked) or ``raw_text`` (unlinked),
-so an ingredient that missed the fuzzy threshold round-trips as
-unlinked all the way through save.
+so an ingredient with no clear match round-trips as unlinked all the
+way through save.
 """
 import dataclasses
 import logging
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from rapidfuzz import process as fuzz_process
 
 from dora_api.domain.entities.category import Category
 from dora_api.domain.entities.cuisine import Cuisine
 from dora_api.domain.entities.stock_item import StockItem
-from dora_api.features.recipes._parse_recipe_from_text import (
-    ingredient_name,
-    parse_recipe_from_text,
-)
+from dora_api.features.recipes._match_imported_ingredient import PantryIndex
+from dora_api.features.recipes._parse_recipe_from_text import parse_recipe_from_text
 from dora_api.features.recipes.imported_recipe_dtos import (
     ImportedIngredientDto,
     ImportedRecipeDto,
@@ -57,13 +53,6 @@ from dora_api.infrastructure.ports import Repository
 
 
 _LOGGER = logging.getLogger(__name__)
-
-# RapidFuzz match threshold — unchanged from the pre-Chunk-5 URL
-# importer. 0-100 scale. Ingredients below the threshold come back as
-# unlinked (stock_item_id=None) with the raw pasted text preserved so
-# the user can pick / create in the editor OR save-and-link-later via
-# the bulk-linker (Chunk 6).
-_MIN_MATCH_SCORE = 70
 
 
 class ImportFromContentRequest(BaseModel):
@@ -94,35 +83,18 @@ class ImportRecipeFromContentHandler:
         cuisine_id = self._match_vocab(Cuisine, parsed.cuisine_name)
         category_id = self._match_vocab(Category, parsed.category_name)
 
-        # Fuzzy-match each ingredient's raw_text against the user's
-        # tracked stock items. Below-threshold rows stay unlinked
-        # (stock_item_id=None) — the raw_text they carry now round-
-        # trips through the CreateRecipe endpoint (Chunk 4) so the
-        # recipe saves fast even with unmatched ingredients.
-        stock_items: list[StockItem] = self.repository.get(StockItem).all()
-        name_to_id: dict[str, UUID] = {s.name: s.id for s in stock_items}
-        all_names = list(name_to_id.keys())
-
+        pantry = PantryIndex(self.repository.get(StockItem).all())
         matched_ingredients: list[ImportedIngredientDto] = []
         for ingredient in parsed.ingredients:
-            match_id: UUID | None = None
-            match_name: str | None = None
-            match_score = 0
-            haystack = ingredient_name(ingredient.raw_text)
-            if all_names and haystack:
-                result = fuzz_process.extractOne(haystack, all_names)
-                if result is not None:
-                    candidate, score = result[0], int(result[1])
-                    if score >= _MIN_MATCH_SCORE:
-                        match_id = name_to_id[candidate]
-                        match_name = candidate
-                        match_score = score
-            matched_ingredients.append(dataclasses.replace(
-                ingredient,
-                stock_item_id=match_id,
-                stock_item_name=match_name,
-                match_score=match_score,
-            ))
+            match = pantry.match(ingredient.raw_text)
+            if match is not None:
+                ingredient = dataclasses.replace(
+                    ingredient,
+                    stock_item_id=match.stock_item.id,
+                    stock_item_name=match.stock_item.name,
+                    match_score=match.score,
+                )
+            matched_ingredients.append(ingredient)
 
         # Return a new DTO with the resolved vocab ids + matched
         # ingredients + stamped source_url. Everything else (name,

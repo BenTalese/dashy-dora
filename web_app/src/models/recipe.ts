@@ -78,6 +78,10 @@ export type RecipeSection = {
 export type Recipe = {
     recipe_id: string;
     name: string;
+    /** Fingerprint of the recipe's content, on the detail endpoint only. Sent
+     *  back as `expected_revision` on a save so a stale copy can't overwrite
+     *  someone else's edit (R-103). */
+    revision: string | null;
     /** Total meals of this recipe currently in the pool (cooked-ahead
      *  portions). User-managed via Cook mode and the ± controls; also
      *  auto-decrements when a meal-plan entry's day passes. */

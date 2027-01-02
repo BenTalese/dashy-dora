@@ -1,5 +1,6 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
 import { nameCollator } from 'src/composables/useMoney';
+import { createLatestLoad } from 'src/helpers/latestLoad';
 import type { Store } from 'src/models/store';
 import StoresApiService, {
     type CreateStoreCommand,
@@ -15,44 +16,41 @@ const storesApiService = new StoresApiService();
  *  *entity* is `Store`, distinct from the Pinia concept. */
 export const useStoresStore = defineStore('stores', () => {
     const stores = ref<Store[]>([]);
-    let hydrated = false;
-    let inflight: Promise<void> | null = null;
-
     // Locale-aware collation from the locale authority (finalisation 20-R7).
 
     const collator = { compare: (a: string, b: string) => nameCollator().compare(a, b) };
 
-    const listAsync = (): Promise<void> =>
-        storesApiService.listAllAsync().then((items) => {
-            stores.value = [...items].sort((a, b) =>
-                collator.compare(a.name, b.name),
-            );
-            hydrated = true;
-        });
+    const list = createLatestLoad(
+        () => storesApiService.listAllAsync(),
+        (items) => { stores.value = [...items].sort((a, b) => collator.compare(a.name, b.name)); },
+    );
+    const listAsync = list.refreshAsync;
 
     /** R-016 — lazy hydration. */
-    const ensureLoadedAsync = (): Promise<void> => {
-        if (hydrated) return Promise.resolve();
-        inflight ??= listAsync().finally(() => { inflight = null; });
-        return inflight;
-    };
+    const ensureLoadedAsync = list.ensureLoadedAsync;
 
     const createAsync = async (cmd: CreateStoreCommand): Promise<void> => {
         await storesApiService.createAsync(cmd);
-        await listAsync();
+        await list.refreshAfterWriteAsync();
     };
 
     const updateAsync = async (cmd: UpdateStoreCommand): Promise<void> => {
         await storesApiService.updateAsync(cmd);
-        await listAsync();
+        await list.refreshAfterWriteAsync();
     };
 
     const deleteAsync = async (
         storeId: string,
     ): Promise<{ items_affected: number; lines_affected: number }> => {
         const result = await storesApiService.deleteAsync(storeId);
-        await listAsync();
+        await list.refreshAfterWriteAsync();
         return result;
+    };
+
+    /** Drop everything at sign-out. */
+    const reset = (): void => {
+        list.reset();
+        stores.value = [];
     };
 
     return {
@@ -62,6 +60,7 @@ export const useStoresStore = defineStore('stores', () => {
         createAsync,
         updateAsync,
         deleteAsync,
+        reset,
     };
 });
 

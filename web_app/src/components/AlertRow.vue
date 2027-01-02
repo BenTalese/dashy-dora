@@ -2,8 +2,11 @@
     <!-- Owner 2026-10-17 — each alert is its own rounded card (the panel
          spaces them; no separators), its kind icon centred down the left,
          the thing's buttons under the text, and the alert's own snooze /
-         dismiss as a slim icon column on the right. -->
-    <q-item clickable class="alert-card" @click="emit('open')">
+         dismiss as a slim icon column on the right.
+         `role="listitem"`, here and on other rows that hold controls: Quasar
+         makes a clickable row a button, which hides the controls inside it
+         from screen readers. -->
+    <q-item clickable role="listitem" class="alert-card" @click="emit('open')">
         <q-item-section avatar class="alert-card__avatar">
             <AlertKindAvatar :kind="alert.kind" :severity="alert.severity" />
         </q-item-section>

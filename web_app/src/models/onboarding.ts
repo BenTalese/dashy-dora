@@ -2,7 +2,7 @@ import type { UpdateAppSettingsCommand } from 'src/services/api/appSettingsApiSe
 // Mirrors OnboardingStateDto / SeedResultDto from
 // dora_api/features/onboarding/onboarding.py.
 
-/** `{first_user}` only — completion rides `/auth/me` and the old store hint
+/** `{first_user}` only: does this account set the household up. Completion rides `/auth/me` and the old store hint
  *  had no reader (finalisation 14-R12). */
 export type OnboardingState = {
     first_user: boolean;

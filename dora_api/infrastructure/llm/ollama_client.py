@@ -1,14 +1,5 @@
-import json
-import logging
-from urllib.error import URLError
-from urllib.request import Request, urlopen
-
 from dora_api.infrastructure.llm.llm_client import (LlmClient, LlmUnavailable,
-                                                 is_provider_down,
-                                                 remember_availability,
-                                                 remembered_availability)
-
-_LOGGER = logging.getLogger(__name__)
+                                                 fetch_json, probe)
 
 
 class OllamaClient(LlmClient):
@@ -33,25 +24,16 @@ class OllamaClient(LlmClient):
     def is_available(self) -> bool:
         if not self._enabled:
             return False
-        remembered = remembered_availability(self._availability_key)
-        if remembered is not None:
-            return remembered
-        available = False
-        try:
-            req = Request(f"{self._base_url}/api/tags", method="GET")
-            with urlopen(req, timeout=3) as resp:
-                available = resp.status == 200
-        except (URLError, OSError, ValueError) as exc:
-            _LOGGER.debug("Ollama not reachable: %s", exc)
-        remember_availability(self._availability_key, available)
-        return available
+        return probe("Ollama", f"{self._base_url}/api/tags", self._availability_key)
 
     def list_models(self) -> list[str]:
         # Not gated on `_enabled`: this is a connectivity/discovery probe the
         # admin Settings page uses before saving (and before enabling).
-        data = self._get("/api/tags")
+        data = self._send("/api/tags")
         models = data.get("models") or []
-        names = [m["name"] for m in models if isinstance(m, dict) and m.get("name")]
+        if not isinstance(models, list):
+            raise LlmUnavailable("Ollama returned no model list.")
+        names = [m["name"] for m in models if isinstance(m, dict) and isinstance(m.get("name"), str)]
         return sorted(names)
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
@@ -67,30 +49,14 @@ class OllamaClient(LlmClient):
         if tools:
             payload["tools"] = tools
 
-        data = self._post("/api/chat", payload)
+        data = self._send("/api/chat", payload)
         message = data.get("message")
         if not isinstance(message, dict):
             raise LlmUnavailable("Ollama returned no message.")
         return message
 
-    def _post(self, path: str, payload: dict) -> dict:
-        body = json.dumps(payload).encode("utf-8")
-        req = Request(
-            f"{self._base_url}{path}",
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
+    def _send(self, path: str, payload: dict | None = None) -> dict:
+        return fetch_json(
+            "Ollama", f"{self._base_url}{path}", timeout=self._timeout,
+            availability_key=self._availability_key, payload=payload,
         )
-        return self._send(req)
-
-    def _get(self, path: str) -> dict:
-        return self._send(Request(f"{self._base_url}{path}", method="GET"))
-
-    def _send(self, req: Request) -> dict:
-        try:
-            with urlopen(req, timeout=self._timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except (URLError, OSError, ValueError) as exc:
-            if is_provider_down(exc):
-                remember_availability(self._availability_key, False)
-            raise LlmUnavailable(f"Ollama request failed: {exc}") from exc

@@ -14,6 +14,7 @@ without over-constraining. See ``_expectations.py`` for full field
 semantics.
 """
 import pathlib
+import time
 
 import pytest
 
@@ -164,7 +165,44 @@ def test__parse_recipe_from_text__taste_video_carousel_cruft_stripped() -> None:
     ("1/2 – 3/4 cup sugar", (0.5, 0.75, "cup", "sugar")),
     ("1 1/2 cups flour", (1.5, None, "cups", "flour")),
     ("2 tomatoes", (2.0, None, None, "tomatoes")),
+    ("1-1/2 cups flour", (1.5, None, "cups", "flour")),
+    ("1,000 g flour", (1000.0, None, "g", "flour")),
+    ("1,5 kg potatoes", (1.5, None, "kg", "potatoes")),
+    ("1.5 kg beef", (1.5, None, "kg", "beef")),
+    ("1 x 400g tin tomatoes", (400.0, None, "g", "tin tomatoes")),
+    ("2 x 400g tins tomatoes", (800.0, None, "g", "tins tomatoes")),
+    ("2 (14 oz) cans beans", (28.0, None, "oz", "cans beans")),
+    ("2 x chicken breasts", (2.0, None, None, "chicken breasts")),
+    ("400g/14oz chicken thighs", (400.0, None, "g", "chicken thighs")),
 ])
-def test__parse_qty_unit__reads_a_range_as_low_and_high(line: str, expected: tuple) -> None:
+def test__parse_qty_unit__reads_the_amount(line: str, expected: tuple) -> None:
     from dora_api.features.recipes._parse_recipe_from_text import _parse_qty_unit
     assert _parse_qty_unit(line) == expected
+
+
+@pytest.mark.parametrize("value, minutes", [
+    ("1.5 hours", 90), ("1½ hours", 90), ("1 1/2 hours", 90), ("1-1/2 hours", 90),
+    ("½ hour", 30), ("90 mins", 90), ("1 hour 30 minutes", 90), ("1h05m", 65),
+    ("45-60 minutes", 60), ("overnight", None),
+])
+def test__parse_recipe_from_text__cook_time(value: str, minutes: int | None) -> None:
+    assert parse_recipe_from_text(f"Stew\nCook time: {value}\n").cook_time_minutes == minutes
+
+
+@pytest.mark.parametrize("head, servings", [
+    ("Serves: a crowd", None),
+    ("Serves:", None),
+    ("Serves\nServes 4", 4),
+    ("Servings\n8", 8),
+    ("Yield: one 9-inch loaf", None),
+    ("Serves 4-6", 4),
+])
+def test__parse_recipe_from_text__servings_are_not_the_next_amount(head: str, servings: int | None) -> None:
+    text = f"Loaf\n{head}\n500g flour\n2 eggs\n1 cup milk\n"
+    assert parse_recipe_from_text(text).servings == servings
+
+
+def test__parse_recipe_from_text__thousands_of_blank_lines_stay_quick() -> None:
+    started = time.perf_counter()
+    parse_recipe_from_text("Loaf\nIngredients\n500g flour\n" + "\n" * 50_000 + "Method\nBake it.")
+    assert time.perf_counter() - started < 2

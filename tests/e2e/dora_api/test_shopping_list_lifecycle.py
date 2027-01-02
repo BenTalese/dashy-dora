@@ -285,8 +285,8 @@ def test__deleting_a_ticked_line__gives_the_restock_back(api):
     assert _item_level(item_id) == out
 
 
-def test__clearing_a_list__gives_every_restock_back(api):
-    item_id, _, out = _out_item()
+def test__clearing_a_list__leaves_stock_levels_alone(api):
+    item_id, stocked, _ = _out_item()
     list_id = _create_list(f"Lifecycle clear {uuid4()}")
     line_id = requests.post(
         f"{SHOPPING_LISTS}/{list_id}/lines", json={"stock_item_id": item_id},
@@ -294,7 +294,7 @@ def test__clearing_a_list__gives_every_restock_back(api):
     _tick(list_id, line_id, True)
 
     assert requests.post(f"{SHOPPING_LISTS}/{list_id}/clear").status_code == 200
-    assert _item_level(item_id) == out
+    assert _item_level(item_id) == stocked
 
 
 def test__untick_after_a_hand_edit__leaves_the_hand_edit(api):

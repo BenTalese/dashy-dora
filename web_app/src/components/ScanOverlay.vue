@@ -280,7 +280,8 @@
                 cameraError.value =
                     'No camera available. Try the manual-entry box below.';
             } else {
-                cameraError.value = `Couldn't start the camera: ${message}`;
+                console.warn('camera start failed', err);
+                cameraError.value = "Couldn't start the camera. Try the manual-entry box below.";
             }
         }
     }
